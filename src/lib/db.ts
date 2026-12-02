@@ -1,0 +1,828 @@
+import Database from "@tauri-apps/plugin-sql";
+
+// ============ SHOP INFO - Card se ============
+export const SHOP = {
+  name: "IMPORTED Mobile Center",
+  owner: "Roohul Amin",
+  phone: "0302-8338389",
+  address: "Shop No. B10 Basement, Haji Abdul Sattar Plaza, Mardan Road, Shewa Adda Chowk, Swabi",
+};
+
+export interface Product {
+  id: number;
+  name: string;
+  price: number;
+  cost: number;
+  barcode: string;
+  imei: string; // IMEI 1 - SIM 1
+  imei2?: string; // ✅ IMEI 2 - SIM 2 / Dual SIM
+  stock: number;
+  category?: string; // iPhone / Samsung / Vivo / Oppo
+  company?: string;
+  condition?: string; // New / Used / Kit / PTA / Non-PTA
+  warranty_days?: number;
+  base_unit?: string; // pcs hi rahega Mobile me
+}
+
+export interface Customer {
+  id: number;
+  name: string;
+  phone: string;
+  cnic: string;
+  address: string;
+  guarantor_name: string;
+  guarantor_phone: string;
+  total_udhar: number;
+}
+
+export interface Sale {
+  id: number;
+  total: number;
+  cash: number;
+  change_amt: number;
+  customer_id: number | null;
+  type: string;
+  created_at: string;
+  profit?: number;
+  imei?: string;
+  imei2?: string;
+}
+
+export interface SaleItem {
+  id: number;
+  sale_id: number;
+  product_id?: number;
+  product_name: string;
+  qty: number;
+  price: number;
+  cost?: number;
+  unit_label?: string;
+  unit_factor?: number;
+  imei?: string;
+  imei2?: string;
+}
+
+export interface KhataEntry {
+  id: number;
+  customer_id: number;
+  amount: number;
+  note: string;
+  type: string; // udhar / qist / paid / advance
+  created_at: string;
+}
+
+// ✅ QIST TYPE - NAYA
+export interface Installment {
+  id: number;
+  customer_id: number;
+  customer_name: string;
+  phone_model: string;
+  imei: string;
+  imei2?: string;
+  total_price: number;
+  advance: number;
+  remaining: number;
+  qist_amount: number;
+  total_qists: number;
+  paid_qists: number;
+  next_due_date: string;
+  status: string; // active / clear / late
+  created_at: string;
+}
+
+// ✅ MERA QARZ TYPE - NAYA
+export interface MyDebt {
+  id: number;
+  person_name: string;
+  phone: string;
+  type: string; // supplier / dost
+  reason: string;
+  total_amount: number;
+  paid_amount: number;
+  remaining: number;
+  due_date: string;
+  status: string; // pending / clear
+  created_at: string;
+}
+
+export function nowLocal(): string {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+export function addMonths(dateStr: string, months: number): string {
+  const d = new Date(dateStr);
+  d.setMonth(d.getMonth() + months);
+  return d.toISOString().slice(0, 10);
+}
+
+function escapeLike(q: string) {
+  return q.replace(/[\\%_]/g, (c) => "\\" + c);
+}
+
+export function generateCustomBarcode(): string {
+  const ts = Date.now().toString(36).toUpperCase();
+  const rand = Math.random().toString(36).slice(2, 6).toUpperCase().padEnd(4, "0");
+  return `IMC-${ts}${rand}`.slice(0, 14);
+}
+
+export function normalizeBarcode(b: string): string {
+  return (b || "").trim().toUpperCase().replace(/[\s-]/g, "");
+}
+
+export async function ensureBarcode(productId: number, barcode: string): Promise<string> {
+  return withWrite(async () => {
+    const db = await getDb();
+    const code = normalizeBarcode(barcode);
+    if (!code) return "";
+    await db.execute("UPDATE products SET barcode = $1 WHERE id = $2", [code, productId]);
+    return code;
+  });
+}
+
+let dbPromise: Promise<Database> | null = null;
+let writeQueue: Promise<unknown> = Promise.resolve();
+export function withWrite<T>(fn: () => Promise<T>): Promise<T> {
+  const run: Promise<T> = writeQueue.then(() => fn(), () => fn());
+  writeQueue = run.then(() => undefined, () => undefined);
+  return run;
+}
+
+export async function getDb(): Promise<Database> {
+  if (!dbPromise) dbPromise = initDb();
+  return dbPromise;
+}
+
+async function initDb(): Promise<Database> {
+  const db = await Database.load("sqlite:imported-mobile-center.db");
+  await db.execute(`PRAGMA journal_mode = WAL`);
+  await db.execute(`PRAGMA synchronous = NORMAL`);
+  await db.execute(`PRAGMA busy_timeout = 5000`);
+  await db.execute(`PRAGMA cache_size = -64000`);
+  await db.execute(`PRAGMA foreign_keys = ON`);
+  await db.execute(`CREATE TABLE IF NOT EXISTS products (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT, price REAL, cost REAL, barcode TEXT, imei TEXT DEFAULT '', imei2 TEXT DEFAULT '', stock REAL,
+    category TEXT DEFAULT 'iPhone', company TEXT DEFAULT '',
+    condition TEXT DEFAULT 'Used', warranty_days INTEGER DEFAULT 0,
+    base_unit TEXT DEFAULT 'pcs'
+  )`);
+  await db.execute(`CREATE TABLE IF NOT EXISTS customers (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT, phone TEXT, cnic TEXT DEFAULT '', address TEXT DEFAULT '',
+    guarantor_name TEXT DEFAULT '', guarantor_phone TEXT DEFAULT '',
+    total_udhar REAL DEFAULT 0
+  )`);
+  await db.execute(`CREATE TABLE IF NOT EXISTS sales (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    total REAL, cash REAL, change_amt REAL,
+    customer_id INTEGER, type TEXT DEFAULT 'cash',
+    profit REAL DEFAULT 0, imei TEXT DEFAULT '', imei2 TEXT DEFAULT '',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  )`);
+  await db.execute(`CREATE TABLE IF NOT EXISTS sale_items (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    sale_id INTEGER, product_id INTEGER, product_name TEXT, qty REAL, price REAL, cost REAL DEFAULT 0,
+    unit_label TEXT DEFAULT 'pcs', unit_factor REAL DEFAULT 1, imei TEXT DEFAULT '', imei2 TEXT DEFAULT ''
+  )`);
+  await db.execute(`CREATE TABLE IF NOT EXISTS khata (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id INTEGER, amount REAL, note TEXT,
+    type TEXT, created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  )`);
+  // ✅ QIST TABLE - NAYA
+  await db.execute(`CREATE TABLE IF NOT EXISTS installments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    customer_id INTEGER, customer_name TEXT, phone_model TEXT, imei TEXT, imei2 TEXT DEFAULT '',
+    total_price REAL, advance REAL, remaining REAL,
+    qist_amount REAL, total_qists INTEGER, paid_qists INTEGER DEFAULT 0,
+    next_due_date TEXT, status TEXT DEFAULT 'active',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  )`);
+  // ✅ MERA QARZ TABLE - NAYA
+  await db.execute(`CREATE TABLE IF NOT EXISTS my_debts (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    person_name TEXT, phone TEXT, type TEXT DEFAULT 'supplier',
+    reason TEXT, total_amount REAL, paid_amount REAL DEFAULT 0,
+    remaining REAL, due_date TEXT, status TEXT DEFAULT 'pending',
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  )`);
+  await db.execute(`CREATE TABLE IF NOT EXISTS debt_payments (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    debt_id INTEGER, amount REAL, note TEXT,
+    created_at TEXT DEFAULT CURRENT_TIMESTAMP
+  )`);
+
+  async function addColumnIfMissing(table: string, column: string, def: string) {
+    try {
+      const cols = await db.select<{ name: string }[]>(`PRAGMA table_info(${table})`);
+      const exists = cols.some((c) => c.name === column);
+      if (!exists) await db.execute(`ALTER TABLE ${table} ADD COLUMN ${column} ${def}`);
+    } catch { /* ignore */ }
+  }
+
+  await addColumnIfMissing("sales", "created_at", "TEXT DEFAULT CURRENT_TIMESTAMP");
+  await addColumnIfMissing("sales", "cash", "REAL DEFAULT 0");
+  await addColumnIfMissing("sales", "change_amt", "REAL DEFAULT 0");
+  await addColumnIfMissing("sales", "customer_id", "INTEGER");
+  await addColumnIfMissing("sales", "type", "TEXT DEFAULT 'cash'");
+  await addColumnIfMissing("sales", "total", "REAL DEFAULT 0");
+  await addColumnIfMissing("sales", "profit", "REAL DEFAULT 0");
+  await addColumnIfMissing("sales", "imei", "TEXT DEFAULT ''");
+  await addColumnIfMissing("sales", "imei2", "TEXT DEFAULT ''");
+  await addColumnIfMissing("customers", "total_udhar", "REAL DEFAULT 0");
+  await addColumnIfMissing("customers", "phone", "TEXT");
+  await addColumnIfMissing("customers", "cnic", "TEXT DEFAULT ''");
+  await addColumnIfMissing("customers", "address", "TEXT DEFAULT ''");
+  await addColumnIfMissing("customers", "guarantor_name", "TEXT DEFAULT ''");
+  await addColumnIfMissing("customers", "guarantor_phone", "TEXT DEFAULT ''");
+  await addColumnIfMissing("khata", "created_at", "TEXT DEFAULT CURRENT_TIMESTAMP");
+  await addColumnIfMissing("khata", "note", "TEXT DEFAULT ''");
+  await addColumnIfMissing("khata", "type", "TEXT DEFAULT 'udhar'");
+  await addColumnIfMissing("products", "category", "TEXT DEFAULT 'iPhone'");
+  await addColumnIfMissing("products", "company", "TEXT DEFAULT ''");
+  await addColumnIfMissing("products", "base_unit", "TEXT DEFAULT 'pcs'");
+  await addColumnIfMissing("products", "imei", "TEXT DEFAULT ''");
+  await addColumnIfMissing("products", "imei2", "TEXT DEFAULT ''");
+  await addColumnIfMissing("products", "condition", "TEXT DEFAULT 'Used'");
+  await addColumnIfMissing("products", "warranty_days", "INTEGER DEFAULT 0");
+  await addColumnIfMissing("sale_items", "product_id", "INTEGER");
+  await addColumnIfMissing("sale_items", "cost", "REAL DEFAULT 0");
+  await addColumnIfMissing("sale_items", "unit_label", "TEXT DEFAULT 'pcs'");
+  await addColumnIfMissing("sale_items", "unit_factor", "REAL DEFAULT 1");
+  await addColumnIfMissing("sale_items", "imei", "TEXT DEFAULT ''");
+  await addColumnIfMissing("sale_items", "imei2", "TEXT DEFAULT ''");
+  await addColumnIfMissing("installments", "imei2", "TEXT DEFAULT ''");
+
+  // ✅ Purane General wale ek dafa me iPhone ho jayenge — data safe rahega
+  await db.execute(`UPDATE products SET category='iPhone' WHERE category='General' OR category='' OR category IS NULL`).catch(()=>{});
+
+  await db.execute(`CREATE INDEX IF NOT EXISTS idx_products_name ON products(name)`);
+  await db.execute(`CREATE INDEX IF NOT EXISTS idx_products_barcode ON products(barcode)`);
+  await db.execute(`CREATE INDEX IF NOT EXISTS idx_products_imei ON products(imei)`);
+  await db.execute(`CREATE INDEX IF NOT EXISTS idx_products_imei2 ON products(imei2)`);
+  await db.execute(`CREATE INDEX IF NOT EXISTS idx_products_category ON products(category)`);
+  await db.execute(`CREATE INDEX IF NOT EXISTS idx_sales_created ON sales(created_at)`);
+  await db.execute(`CREATE INDEX IF NOT EXISTS idx_sale_items_sale_id ON sale_items(sale_id)`);
+  await db.execute(`CREATE INDEX IF NOT EXISTS idx_khata_customer ON khata(customer_id)`);
+  await db.execute(`CREATE INDEX IF NOT EXISTS idx_customers_name ON customers(name)`);
+  await db.execute(`CREATE INDEX IF NOT EXISTS idx_customers_phone ON customers(phone)`);
+  await db.execute(`CREATE INDEX IF NOT EXISTS idx_install_customer ON installments(customer_id)`);
+  await db.execute(`CREATE UNIQUE INDEX IF NOT EXISTS idx_products_barcode_unique ON products(barcode) WHERE barcode IS NOT NULL AND barcode != ''`);
+  return db;
+}
+
+export async function bulkImportProducts(
+  rows: { name: string; price: number; cost: number; barcode: string; stock: number; category?: string; company?: string; base_unit?: string; imei?: string; imei2?: string; condition?: string; warranty_days?: number }[]
+) {
+  return withWrite(async () => {
+    const db = await getDb();
+    for (const r of rows) {
+      if (!r.name?.trim()) continue;
+      const code = normalizeBarcode(r.barcode || "");
+      const cat = r.category || "iPhone";
+      const unit = r.base_unit || "pcs";
+      await db.execute(
+        `INSERT INTO products (name, price, cost, barcode, imei, imei2, stock, category, company, condition, warranty_days, base_unit)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)
+         ON CONFLICT(barcode) WHERE barcode != '' DO UPDATE SET
+           name=excluded.name, price=excluded.price, cost=excluded.cost, imei=excluded.imei, imei2=excluded.imei2,
+           stock=excluded.stock, category=excluded.category, company=excluded.company, condition=excluded.condition, warranty_days=excluded.warranty_days, base_unit=excluded.base_unit`,
+        [r.name.trim(), r.price || 0, r.cost || 0, code, r.imei || "", r.imei2 || "", r.stock || 0, cat, r.company || "", r.condition || "Used", r.warranty_days || 0, unit]
+      );
+    }
+  });
+}
+
+export async function searchProductsFast(q: string, limit = 100): Promise<Product[]> {
+  const db = await getDb();
+  const term = q.trim();
+  if (!term) return db.select<Product[]>("SELECT * FROM products ORDER BY id DESC LIMIT $1", [limit]);
+  const code = normalizeBarcode(term);
+  const exact = await db.select<Product[]>("SELECT * FROM products WHERE REPLACE(UPPER(barcode), '-', '') = $1 LIMIT 1", [code]);
+  if (exact.length > 0) return exact;
+  // IMEI 1 ya IMEI 2 se bhi search - Mobile ke liye
+  const byImei = await db.select<Product[]>("SELECT * FROM products WHERE imei = $1 OR imei2 = $1 LIMIT 1", [term]);
+  if (byImei.length > 0) return byImei;
+  if (/^[0-9A-Z-]+$/.test(code)) {
+    const prefix = await db.select<Product[]>(
+      "SELECT * FROM products WHERE REPLACE(UPPER(barcode), '-', '') LIKE $1 ESCAPE '\\' LIMIT $2",
+      [`${escapeLike(code)}%`, limit]
+    );
+    if (prefix.length > 0) return prefix;
+  }
+  const like = `%${escapeLike(term)}%`;
+  return db.select<Product[]>(
+    "SELECT * FROM products WHERE name LIKE $1 ESCAPE '\\' OR category LIKE $2 ESCAPE '\\' OR imei LIKE $3 ESCAPE '\\' OR imei2 LIKE $3 ESCAPE '\\' ORDER BY name LIMIT $4",
+    [like, like, like, limit]
+  );
+}
+
+export async function saveSaleAtomic(args: {
+  items: { product_id: number; product_name: string; qty: number; price: number; cost: number; unit_label?: string; unit_factor?: number; imei?: string; imei2?: string }[];
+  total: number; cash: number; change_amt: number;
+  customer_id: number | null; type: string; profit: number;
+  khataAmount?: number; khataNote?: string; imei?: string; imei2?: string;
+}): Promise<number> {
+  return withWrite(async () => {
+    const db = await getDb();
+    for (const it of args.items) {
+      const row = await db.select<{ stock: number }[]>("SELECT stock FROM products WHERE id=$1", [it.product_id]);
+      if ((row[0]?.stock ?? 0) < it.qty) throw new Error(`Stock kam hai: ${it.product_name}`);
+    }
+    const res = await db.execute(
+      "INSERT INTO sales (total, cash, change_amt, customer_id, type, profit, imei, imei2, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
+      [args.total, args.cash, args.change_amt, args.customer_id, args.type, args.profit, args.imei || args.items[0]?.imei || "", args.imei2 || args.items[0]?.imei2 || "", nowLocal()]
+    );
+    const saleId = Number(res.lastInsertId ?? 0);
+    if (!saleId) throw new Error("Sale insert failed");
+    for (const it of args.items) {
+      await db.execute(
+        "INSERT INTO sale_items (sale_id, product_id, product_name, qty, price, cost, unit_label, unit_factor, imei, imei2) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+        [saleId, it.product_id, it.product_name, it.qty, it.price, it.cost, it.unit_label || "pcs", 1, it.imei || "", it.imei2 || ""]
+      );
+      const upd = await db.execute("UPDATE products SET stock = stock - $1 WHERE id = $2 AND stock >= $1", [it.qty, it.product_id]);
+      if ((upd.rowsAffected ?? 1) === 0) throw new Error(`Stock kam hai: ${it.product_name}`);
+    }
+    if (args.type === "udhar" && args.customer_id && (args.khataAmount ?? 0) > 0) {
+      await db.execute("INSERT INTO khata (customer_id, amount, note, type, created_at) VALUES ($1,$2,$3,'udhar',$4)", [args.customer_id, args.khataAmount, args.khataNote || "", nowLocal()]);
+      await db.execute("UPDATE customers SET total_udhar = total_udhar + $1 WHERE id = $2", [args.khataAmount, args.customer_id]);
+    }
+    return saleId;
+  });
+}
+
+export async function getDashboardStats() {
+  const db = await getDb();
+  const prodCount = await db.select<{ c: number }[]>("SELECT COUNT(*) as c FROM products");
+  const stockVal = await db.select<{ v: number }[]>("SELECT COALESCE(SUM(price * stock), 0) as v FROM products");
+  const today = await db.select<{ s: number; p: number; b: number }[]>(
+    "SELECT COALESCE(SUM(total),0) as s, COALESCE(SUM(profit),0) as p, COUNT(*) as b FROM sales WHERE date(created_at) = date('now','localtime')"
+  );
+  const low = await db.select<{ c: number }[]>("SELECT COUNT(*) as c FROM products WHERE stock <= 5");
+  const udhar = await db.select<{ u: number }[]>("SELECT COALESCE(SUM(total_udhar),0) as u FROM customers");
+  return {
+    products: prodCount[0]?.c ?? 0,
+    stockValue: stockVal[0]?.v ?? 0,
+    todaySale: today[0]?.s ?? 0,
+    todayProfit: today[0]?.p ?? 0,
+    todayBills: today[0]?.b ?? 0,
+    lowStock: low[0]?.c ?? 0,
+    udhar: udhar[0]?.u ?? 0,
+  };
+}
+
+// ✅ MOBILE DASHBOARD - Lena vs Dena
+export async function getMobileDashboard() {
+  const db = await getDb();
+  const lena = await db.select<{ u: number }[]>("SELECT COALESCE(SUM(total_udhar),0) as u FROM customers");
+  const dena = await db.select<{ u: number }[]>("SELECT COALESCE(SUM(remaining),0) as u FROM my_debts WHERE status='pending'");
+  const todayQist = await db.select<{ c: number }[]>("SELECT COUNT(*) as c FROM installments WHERE status='active' AND date(next_due_date) = date('now','localtime')");
+  const lateQist = await db.select<{ c: number }[]>("SELECT COUNT(*) as c FROM installments WHERE status='active' AND date(next_due_date) < date('now','localtime')");
+  const todaySale = await db.select<{ s: number }[]>("SELECT COALESCE(SUM(total),0) as s FROM sales WHERE date(created_at) = date('now','localtime')");
+  return {
+    lenaHai: lena[0]?.u ?? 0,
+    denaHai: dena[0]?.u ?? 0,
+    asalBachat: (lena[0]?.u ?? 0) - (dena[0]?.u ?? 0),
+    todayQistDue: todayQist[0]?.c ?? 0,
+    lateQist: lateQist[0]?.c ?? 0,
+    todaySale: todaySale[0]?.s ?? 0,
+  };
+}
+
+function normalizePhone(p: string) {
+  let s = (p || "").replace(/[\s-]/g, "");
+  if (s.startsWith("+92")) s = "0" + s.slice(3);
+  if (s.startsWith("92") && s.length === 12) s = "0" + s.slice(2);
+  return s;
+}
+
+async function findOrCreateCustomerInternal(db: Database, name: string, phone = "", extra: Partial<Customer> = {}): Promise<number> {
+  const clean = name.trim();
+  const cleanPhone = normalizePhone(phone);
+  if (cleanPhone) {
+    const all = await db.select<Customer[]>("SELECT * FROM customers");
+    const byPhone = all.find((c) => normalizePhone(c.phone || "") === cleanPhone);
+    if (byPhone) {
+      if ((extra.cnic || extra.address || extra.guarantor_name) && (!byPhone.cnic || !byPhone.address)) {
+        await db.execute("UPDATE customers SET cnic=$1, address=$2, guarantor_name=$3, guarantor_phone=$4 WHERE id=$5",
+          [extra.cnic || byPhone.cnic || "", extra.address || byPhone.address || "", extra.guarantor_name || byPhone.guarantor_name || "", extra.guarantor_phone || byPhone.guarantor_phone || "", byPhone.id]);
+      }
+      return byPhone.id;
+    }
+  }
+  const found = await db.select<Customer[]>("SELECT * FROM customers WHERE LOWER(name) = LOWER($1) LIMIT 1", [clean]);
+  if (found.length > 0) {
+    if (cleanPhone && !found[0].phone) {
+      await db.execute("UPDATE customers SET phone = $1 WHERE id = $2", [cleanPhone, found[0].id]);
+    }
+    return found[0].id;
+  }
+  const res = await db.execute("INSERT INTO customers (name, phone, cnic, address, guarantor_name, guarantor_phone, total_udhar) VALUES ($1,$2,$3,$4,$5,$6,0)", [clean, cleanPhone, extra.cnic || "", extra.address || "", extra.guarantor_name || "", extra.guarantor_phone || ""]);
+  return Number(res.lastInsertId ?? 0);
+}
+
+export async function getOrCreateCustomer(name: string, phone = "", extra: Partial<Customer> = {}): Promise<number> {
+  return withWrite(async () => {
+    const db = await getDb();
+    return findOrCreateCustomerInternal(db, name, phone, extra);
+  });
+}
+
+// ============ QIST SALE ============
+export async function createQistSale(args: {
+  customerName: string; phone: string; cnic?: string; address?: string;
+  guarantorName?: string; guarantorPhone?: string;
+  phoneModel: string; imei: string; imei2?: string;
+  totalPrice: number; advance: number; qistAmount: number; totalQists: number;
+}): Promise<number> {
+  return withWrite(async () => {
+    const db = await getDb();
+    if (!args.customerName.trim()) throw new Error("Customer naam likho");
+    if (args.totalPrice <= 0) throw new Error("Price likho");
+    if (args.advance < 0 || args.advance >= args.totalPrice) throw new Error("Advance Total se kam hona chahiye");
+    if (args.qistAmount <= 0) throw new Error("Qist amount likho");
+    const custId = await findOrCreateCustomerInternal(db, args.customerName, args.phone, {
+      cnic: args.cnic || "", address: args.address || "",
+      guarantor_name: args.guarantorName || "", guarantor_phone: args.guarantorPhone || "",
+    });
+
+    // ✅ FIX 1: Stock se phone dhoondo — pehle IMEI 1 / IMEI 2 se, phir Naam se
+    let product: Product | null = null;
+    if (args.imei?.trim()) {
+      const byImei = await db.select<Product[]>("SELECT * FROM products WHERE imei = $1 OR imei2 = $1 LIMIT 1", [args.imei.trim()]);
+      if (byImei.length > 0) product = byImei[0];
+    }
+    if (!product && args.imei2?.trim()) {
+      const byImei2 = await db.select<Product[]>("SELECT * FROM products WHERE imei = $1 OR imei2 = $1 LIMIT 1", [args.imei2.trim()]);
+      if (byImei2.length > 0) product = byImei2[0];
+    }
+    if (!product) {
+      const byName = await db.select<Product[]>("SELECT * FROM products WHERE LOWER(name) = LOWER($1) AND stock > 0 ORDER BY id ASC LIMIT 1", [args.phoneModel.trim()]);
+      if (byName.length > 0) product = byName[0];
+    }
+    if (product && (product.stock ?? 0) < 1) throw new Error(`Stock khatam hai: ${args.phoneModel} — pehle Stock add karo`);
+
+    const remaining = args.totalPrice - args.advance;
+    const firstDue = addMonths(nowLocal().slice(0, 10), 1);
+    const imei2Val = args.imei2?.trim() || product?.imei2 || "";
+    const res = await db.execute(
+      "INSERT INTO installments (customer_id, customer_name, phone_model, imei, imei2, total_price, advance, remaining, qist_amount, total_qists, paid_qists, next_due_date, status, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,0,$11,'active',$12)",
+      [custId, args.customerName.trim(), args.phoneModel, args.imei, imei2Val, args.totalPrice, args.advance, remaining, args.qistAmount, args.totalQists, firstDue, nowLocal()]
+    );
+    const instId = Number(res.lastInsertId ?? 0);
+
+    // ✅ FIX 2: Stock kam karo + Sales History me Bill banao
+    if (product) {
+      await db.execute("UPDATE products SET stock = stock - 1 WHERE id = $1 AND stock >= 1", [product.id]);
+      const profit = Math.max(0, args.totalPrice - (product.cost || 0));
+      const saleRes = await db.execute(
+        "INSERT INTO sales (total, cash, change_amt, customer_id, type, profit, imei, imei2, created_at) VALUES ($1,$2,0,$3,'qist',$4,$5,$6,$7)",
+        [args.totalPrice, args.advance, custId, profit, args.imei || "", imei2Val, nowLocal()]
+      );
+      const saleId = Number(saleRes.lastInsertId ?? 0);
+      if (saleId) {
+        await db.execute(
+          "INSERT INTO sale_items (sale_id, product_id, product_name, qty, price, cost, unit_label, unit_factor, imei, imei2) VALUES ($1,$2,$3,1,$4,$5,'pcs',1,$6,$7)",
+          [saleId, product.id, args.phoneModel, args.totalPrice, product.cost || 0, args.imei || "", imei2Val]
+        );
+      }
+    }
+
+    await db.execute("INSERT INTO khata (customer_id, amount, note, type, created_at) VALUES ($1,$2,$3,'udhar',$4)",
+      [custId, args.totalPrice, `Qist Sale - ${args.phoneModel} IMEI ${args.imei}${imei2Val ? ` / ${imei2Val}` : ""} - Advance ${args.advance}`, nowLocal()]);
+    if (args.advance > 0) {
+      await db.execute("INSERT INTO khata (customer_id, amount, note, type, created_at) VALUES ($1,$2,$3,'paid',$4)",
+        [custId, args.advance, `Advance - ${args.phoneModel}`, nowLocal()]);
+    }
+    await db.execute("UPDATE customers SET total_udhar = total_udhar + $1 WHERE id = $2", [remaining, custId]);
+    return instId;
+  });
+}
+
+export async function payQist(installmentId: number, amount: number): Promise<void> {
+  return withWrite(async () => {
+    const db = await getDb();
+    const rows = await db.select<Installment[]>("SELECT * FROM installments WHERE id=$1", [installmentId]);
+    const inst = rows[0];
+    if (!inst) throw new Error("Qist nahi mili");
+    if (amount <= 0) throw new Error("Amount likho");
+    if (amount > inst.remaining) throw new Error(`Baqi sirf Rs ${inst.remaining} hai`);
+    const newRemaining = inst.remaining - amount;
+    const totalPaidTowardsQists = (inst.total_price - inst.advance) - newRemaining;
+    const newPaidQists = Math.min(inst.total_qists, Math.floor(totalPaidTowardsQists / (inst.qist_amount || 1)));
+    const newDue = newRemaining <= 0 ? inst.next_due_date : addMonths(inst.next_due_date, 1);
+    const newStatus = newRemaining <= 0 ? "clear" : "active";
+    await db.execute("UPDATE installments SET remaining=$1, paid_qists=$2, next_due_date=$3, status=$4 WHERE id=$5",
+      [newRemaining, newPaidQists, newDue, newStatus, installmentId]);
+    await db.execute("INSERT INTO khata (customer_id, amount, note, type, created_at) VALUES ($1,$2,$3,'paid',$4)",
+      [inst.customer_id, amount, `Qist ${newPaidQists}/${inst.total_qists} - ${inst.phone_model}`, nowLocal()]);
+    await db.execute("UPDATE customers SET total_udhar = MAX(0, total_udhar - $1) WHERE id=$2", [amount, inst.customer_id]);
+  });
+}
+
+// ✅ DELETE — TEST / Galat Qist entry hatane ke liye
+export async function deleteInstallment(installmentId: number): Promise<void> {
+  return withWrite(async () => {
+    const db = await getDb();
+    const rows = await db.select<Installment[]>("SELECT * FROM installments WHERE id=$1", [installmentId]);
+    const inst = rows[0];
+    if (!inst) throw new Error("Qist nahi mili");
+    if (inst.remaining > 0) throw new Error(`Baqi Rs ${inst.remaining} hai — pehle Wusool karo, phir Delete hoga`);
+    await db.execute("DELETE FROM installments WHERE id=$1", [installmentId]);
+  });
+}
+
+// ============ MERA QARZ ============
+export async function addMyDebt(args: { personName: string; phone?: string; type?: string; reason: string; totalAmount: number; dueDate?: string }): Promise<number> {
+  return withWrite(async () => {
+    const db = await getDb();
+    if (!args.personName.trim()) throw new Error("Naam likho - kisko dena hai?");
+    if (!args.totalAmount || args.totalAmount <= 0) throw new Error("Kitna dena hai?");
+    const res = await db.execute(
+      "INSERT INTO my_debts (person_name, phone, type, reason, total_amount, paid_amount, remaining, due_date, status, created_at) VALUES ($1,$2,$3,$4,$5,0,$5,$6,'pending',$7)",
+      [args.personName.trim(), normalizePhone(args.phone || ""), args.type || "supplier", args.reason, args.totalAmount, args.dueDate || "", nowLocal()]
+    );
+    return Number(res.lastInsertId ?? 0);
+  });
+}
+
+export async function payMyDebt(debtId: number, amount: number, note = ""): Promise<void> {
+  return withWrite(async () => {
+    const db = await getDb();
+    const rows = await db.select<MyDebt[]>("SELECT * FROM my_debts WHERE id=$1", [debtId]);
+    const d = rows[0];
+    if (!d) throw new Error("Qarz nahi mila");
+    if (amount <= 0) throw new Error("Amount likho");
+    if (amount > d.remaining) throw new Error(`Baqi sirf Rs ${d.remaining} dena hai`);
+    const newRemaining = d.remaining - amount;
+    await db.execute("UPDATE my_debts SET paid_amount = paid_amount + $1, remaining=$2, status=$3 WHERE id=$4",
+      [amount, newRemaining, newRemaining <= 0 ? "clear" : "pending", debtId]);
+    await db.execute("INSERT INTO debt_payments (debt_id, amount, note, created_at) VALUES ($1,$2,$3,$4)",
+      [debtId, amount, note || "Payment diya", nowLocal()]);
+  });
+}
+
+export async function getAllCategories(): Promise<string[]> {
+  const db = await getDb();
+  const rows = await db.select<{ category: string }[]>(
+    "SELECT DISTINCT category FROM products WHERE category IS NOT NULL AND category != '' ORDER BY category"
+  );
+  const fromDb = rows.map(r => r.category);
+  const defaults = ["iPhone", "Samsung", "Vivo", "Oppo", "Xiaomi", "Realme", "Infinix", "Tecno", "Accessories", "Other"];
+  return [...new Set([...defaults, ...fromDb])];
+}
+
+export async function checkpointDb(): Promise<void> {
+  return withWrite(async () => {
+    const db = await getDb();
+    await db.execute("PRAGMA wal_checkpoint(TRUNCATE)");
+  });
+}
+
+export interface BackupData {
+  products?: Array<Record<string, unknown>>;
+  customers?: Array<Record<string, unknown>>;
+  sales?: Array<Record<string, unknown>>;
+  sale_items?: Array<Record<string, unknown>>;
+  khata?: Array<Record<string, unknown>>;
+  installments?: Array<Record<string, unknown>>;
+  my_debts?: Array<Record<string, unknown>>;
+  debt_payments?: Array<Record<string, unknown>>;
+  product_units?: Array<Record<string, unknown>>;
+}
+
+export async function saveProduct(p: { id?: number | null; name: string; price: number; cost: number; barcode: string; imei?: string; imei2?: string; stock: number; category: string; company: string; condition?: string; warranty_days?: number; base_unit?: string }): Promise<number> {
+  return withWrite(async () => {
+    const db = await getDb();
+    const unit = p.base_unit || "pcs";
+    if (p.id) {
+      await db.execute("UPDATE products SET name=$1, price=$2, cost=$3, barcode=$4, imei=$5, imei2=$6, stock=$7, category=$8, company=$9, condition=$10, warranty_days=$11, base_unit=$12 WHERE id=$13", [p.name, p.price, p.cost, p.barcode, p.imei || "", p.imei2 || "", p.stock, p.category || "iPhone", p.company, p.condition || "Used", p.warranty_days || 0, unit, p.id]);
+      return p.id;
+    } else {
+      const res = await db.execute("INSERT INTO products (name, price, cost, barcode, imei, imei2, stock, category, company, condition, warranty_days, base_unit) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)", [p.name, p.price, p.cost, p.barcode, p.imei || "", p.imei2 || "", p.stock, p.category || "iPhone", p.company, p.condition || "Used", p.warranty_days || 0, unit]);
+      return Number(res.lastInsertId ?? 0);
+    }
+  });
+}
+
+export async function deleteProduct(id: number): Promise<void> {
+  return withWrite(async () => {
+    const db = await getDb();
+    await db.execute("DELETE FROM products WHERE id=$1", [id]);
+  });
+}
+
+export async function processReturn(args: { saleId: number; itemId: number; productId: number | null; productName: string; qty: number; itemQty: number; price: number; cost: number; saleType: string; customerId: number | null; saleTotal: number; saleProfit: number; unitFactor?: number }): Promise<void> {
+  return withWrite(async () => {
+    const db = await getDb();
+    const refund = args.price * args.qty;
+    const profitToCut = Math.max(0, (args.price - args.cost) * args.qty);
+    const stockBack = args.qty;
+    if (args.productId) {
+      await db.execute("UPDATE products SET stock = stock + $1 WHERE id=$2", [stockBack, args.productId]);
+    } else {
+      await db.execute("UPDATE products SET stock = stock + $1 WHERE name=$2", [stockBack, args.productName]);
+    }
+    if (args.saleType === "udhar" && args.customerId) {
+      await db.execute("UPDATE customers SET total_udhar = MAX(0, total_udhar - $1) WHERE id=$2", [refund, args.customerId]);
+      await db.execute("INSERT INTO khata (customer_id, amount, note, type, created_at) VALUES ($1,$2,$3,'paid', datetime('now','localtime'))", [args.customerId, refund, `Return Sale #${args.saleId} - ${args.productName} x${args.qty}`]);
+    }
+    if (args.qty >= args.itemQty) {
+      await db.execute("DELETE FROM sale_items WHERE id=$1", [args.itemId]);
+    } else {
+      await db.execute("UPDATE sale_items SET qty = qty - $1 WHERE id=$2", [args.qty, args.itemId]);
+    }
+    const newTotal = args.saleTotal - refund;
+    const newProfit = Math.max(0, args.saleProfit - profitToCut);
+    if (newTotal <= 0) {
+      await db.execute("UPDATE sales SET total=$1, profit=$2, change_amt=$3 WHERE id=$4", [0, 0, 0, args.saleId]);
+    } else {
+      const s = await db.select<{ cash: number }[]>("SELECT cash FROM sales WHERE id=$1", [args.saleId]);
+      const newChange = args.saleType === "cash" ? Math.max(0, (s[0]?.cash ?? 0) - newTotal) : 0;
+      await db.execute("UPDATE sales SET total=$1, profit=$2, change_amt=$3 WHERE id=$4", [newTotal, newProfit, newChange, args.saleId]);
+    }
+  });
+}
+
+export async function addKhataPayment(customerId: number, amount: number): Promise<number> {
+  return withWrite(async () => {
+    const db = await getDb();
+    const fresh = await db.select<{ total_udhar: number }[]>("SELECT total_udhar FROM customers WHERE id=$1", [customerId]);
+    const realUdhar = fresh[0]?.total_udhar ?? 0;
+    if (amount <= 0) throw new Error("Wusool amount likho");
+    if (amount > realUdhar) throw new Error(`Baqi sirf Rs ${realUdhar} hai`);
+
+    // 1. Khata wala hisaab — pehle jaisa
+    await db.execute("UPDATE customers SET total_udhar = MAX(0, total_udhar - $1) WHERE id=$2", [amount, customerId]);
+    await db.execute("INSERT INTO khata (customer_id, amount, note, type, created_at) VALUES ($1,$2,'Payment Received','paid', datetime('now','localtime'))", [customerId, amount]);
+
+    // 2. ✅ FIX: Qist wala hisaab bhi kam karo — sabse purani qist pehle
+    let left = amount;
+    const insts = await db.select<Installment[]>(
+      "SELECT * FROM installments WHERE customer_id=$1 AND status='active' ORDER BY id ASC",
+      [customerId]
+    );
+    for (const inst of insts) {
+      if (left <= 0) break;
+      const cut = Math.min(left, inst.remaining);
+      if (cut <= 0) continue;
+      const newRemaining = inst.remaining - cut;
+      // Har poori qist pe paid_qists +1, aadhi qist pe wohi rahega
+      const fullQistsCovered = Math.floor((inst.total_price - inst.advance - newRemaining) / (inst.qist_amount || 1));
+      const newPaidQists = Math.min(inst.total_qists, Math.max(inst.paid_qists, fullQistsCovered));
+      const newStatus = newRemaining <= 0 ? "clear" : "active";
+      const newDue = newRemaining <= 0 ? inst.next_due_date : addMonths(inst.next_due_date, 1);
+      await db.execute(
+        "UPDATE installments SET remaining=$1, paid_qists=$2, next_due_date=$3, status=$4 WHERE id=$5",
+        [newRemaining, newPaidQists, newDue, newStatus, inst.id]
+      );
+      left -= cut;
+    }
+
+    return Math.max(0, realUdhar - amount);
+  });
+}
+
+export async function addOldUdhar(name: string, phone: string, amount: number, note: string, extra?: { cnic?: string; address?: string; guarantor_name?: string; guarantor_phone?: string }): Promise<number> {
+  return withWrite(async () => {
+    const db = await getDb();
+    if (!name.trim()) throw new Error("Naam likho");
+    if (!amount || amount <= 0) throw new Error("Udhar ki rakam likho");
+    const custId = await findOrCreateCustomerInternal(db, name, phone, {
+      cnic: extra?.cnic || "",
+      address: extra?.address || "",
+      guarantor_name: extra?.guarantor_name || "",
+      guarantor_phone: extra?.guarantor_phone || "",
+    });
+    // ✅ FIX: Agar customer pehle se tha to bhi CNIC / Address update karo
+    if (extra?.cnic || extra?.address || extra?.guarantor_name) {
+      await db.execute(
+        "UPDATE customers SET cnic = CASE WHEN $1 != '' THEN $1 ELSE cnic END, address = CASE WHEN $2 != '' THEN $2 ELSE address END, guarantor_name = CASE WHEN $3 != '' THEN $3 ELSE guarantor_name END, guarantor_phone = CASE WHEN $4 != '' THEN $4 ELSE guarantor_phone END WHERE id = $5",
+        [extra.cnic || "", extra.address || "", extra.guarantor_name || "", extra.guarantor_phone || "", custId]
+      );
+    }
+    await db.execute(
+      "INSERT INTO khata (customer_id, amount, note, type, created_at) VALUES ($1,$2,$3,'udhar',$4)",
+      [custId, amount, note.trim() || "Purana Udhar - Diary se", nowLocal()]
+    );
+    await db.execute("UPDATE customers SET total_udhar = total_udhar + $1 WHERE id = $2", [amount, custId]);
+    return custId;
+  });
+}
+
+export async function deleteCustomerKhata(customerId: number): Promise<void> {
+  return withWrite(async () => {
+    const db = await getDb();
+    const check = await db.select<{ total_udhar: number }[]>("SELECT total_udhar FROM customers WHERE id=$1", [customerId]);
+    if ((check[0]?.total_udhar ?? 0) > 0) throw new Error("Udhar baqi hai — pehle Wusool karo, phir Delete hoga");
+    // ✅ FIX: Agar Active Qist hai to Khata delete mat hone do
+    const activeQist = await db.select<{ c: number }[]>(
+      "SELECT COUNT(*) as c FROM installments WHERE customer_id=$1 AND status='active'",
+      [customerId]
+    );
+    if ((activeQist[0]?.c ?? 0) > 0) throw new Error("Is customer ki Active Qist hai — pehle Qist page se Qist Clear / Delete karo, phir Khata delete hoga");
+    await db.execute("DELETE FROM khata WHERE customer_id=$1", [customerId]);
+    await db.execute("DELETE FROM customers WHERE id=$1", [customerId]);
+  });
+}
+
+export async function restoreBackup(data: BackupData): Promise<{ pCount: number; sCount: number; kCount: number; skippedKhata: number }> {
+  return withWrite(async () => {
+    const db = await getDb();
+    let pCount = 0;
+    let sCount = 0;
+    let kCount = 0;
+    let skippedKhata = 0;
+    if (Array.isArray(data.products)) {
+      for (const p of data.products) {
+        const name = String(p.name ?? "");
+        if (!name.trim()) continue;
+        const barcode = normalizeBarcode(String(p.barcode ?? ""));
+        const cat = String(p.category || "iPhone");
+        const unit = String(p.base_unit || "pcs");
+        const existing = barcode
+          ? await db.select<{ id: number }[]>("SELECT id FROM products WHERE REPLACE(UPPER(barcode), '-', '') = $1 LIMIT 1", [barcode])
+          : await db.select<{ id: number }[]>("SELECT id FROM products WHERE name = $1 AND (barcode IS NULL OR barcode = '') LIMIT 1", [name]);
+        if (existing.length > 0) {
+          await db.execute(
+            "UPDATE products SET name=$1, price=$2, cost=$3, barcode=$4, imei=$5, imei2=$6, stock=$7, category=$8, company=$9, condition=$10, warranty_days=$11, base_unit=$12 WHERE id=$13",
+            [name, Number(p.price ?? 0), Number(p.cost ?? 0), barcode, String(p.imei || ""), String(p.imei2 || ""), Number(p.stock ?? 0), cat, String(p.company || ""), String(p.condition || "Used"), Number(p.warranty_days ?? 0), unit, existing[0].id]
+          );
+        } else {
+          await db.execute(
+            "INSERT INTO products (name, price, cost, barcode, imei, imei2, stock, category, company, condition, warranty_days, base_unit) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)",
+            [name, Number(p.price ?? 0), Number(p.cost ?? 0), barcode, String(p.imei || ""), String(p.imei2 || ""), Number(p.stock ?? 0), cat, String(p.company || ""), String(p.condition || "Used"), Number(p.warranty_days ?? 0), unit]
+          );
+        }
+        pCount++;
+      }
+    }
+    if (Array.isArray(data.customers)) {
+      for (const c of data.customers) {
+        await db.execute("INSERT OR IGNORE INTO customers (id, name, phone, cnic, address, guarantor_name, guarantor_phone, total_udhar) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)", [Number(c.id), String(c.name ?? ""), String(c.phone ?? ""), String(c.cnic || ""), String(c.address || ""), String(c.guarantor_name || ""), String(c.guarantor_phone || ""), Number(c.total_udhar ?? 0)]);
+      }
+    }
+    if (Array.isArray(data.sales)) {
+      for (const s of data.sales) {
+        const exists = await db.select<{ id: number }[]>("SELECT id FROM sales WHERE id=$1 LIMIT 1", [Number(s.id)]);
+        if (exists.length === 0) {
+          await db.execute("INSERT INTO sales (id, total, cash, change_amt, customer_id, type, profit, imei, imei2, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)", [Number(s.id), Number(s.total ?? 0), Number(s.cash ?? 0), Number(s.change_amt ?? 0), s.customer_id == null ? null : Number(s.customer_id), String(s.type || "cash"), Number(s.profit ?? 0), String(s.imei || ""), String(s.imei2 || ""), String(s.created_at ?? "")]);
+          sCount++;
+        }
+      }
+    }
+    if (Array.isArray(data.sale_items)) {
+      for (const it of data.sale_items) {
+        const exists = await db.select<{ sale_id: number }[]>("SELECT sale_id FROM sale_items WHERE sale_id=$1 AND product_name=$2 LIMIT 1", [Number(it.sale_id), String(it.product_name ?? "")]);
+        if (exists.length === 0) {
+          await db.execute(
+            "INSERT INTO sale_items (sale_id, product_id, product_name, qty, price, cost, unit_label, unit_factor, imei, imei2) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+            [Number(it.sale_id), it.product_id == null ? null : Number(it.product_id), String(it.product_name ?? ""), Number(it.qty ?? 0), Number(it.price ?? 0), Number(it.cost ?? 0), String(it.unit_label || "pcs"), 1, String(it.imei || ""), String(it.imei2 || "")]
+          );
+        }
+      }
+    }
+    if (Array.isArray(data.khata)) {
+      for (const k of data.khata) {
+        if (k.id) {
+          const byId = await db.select<{ id: number }[]>("SELECT id FROM khata WHERE id=$1 LIMIT 1", [Number(k.id)]);
+          if (byId.length > 0) { skippedKhata++; continue; }
+        }
+        const dup = await db.select<{ id: number }[]>(
+          "SELECT id FROM khata WHERE customer_id=$1 AND amount=$2 AND type=$3 AND COALESCE(note,'')=$4 AND COALESCE(created_at,'')=$5 LIMIT 1",
+          [Number(k.customer_id), Number(k.amount ?? 0), String(k.type || "udhar"), String(k.note || ""), String(k.created_at || "")]
+        );
+        if (dup.length === 0) {
+          await db.execute("INSERT INTO khata (id, customer_id, amount, note, type, created_at) VALUES ($1,$2,$3,$4,$5,$6)", [k.id == null ? null : Number(k.id), Number(k.customer_id), Number(k.amount ?? 0), String(k.note || ""), String(k.type || "udhar"), String(k.created_at || new Date().toISOString())]);
+          kCount++;
+        } else {
+          skippedKhata++;
+        }
+      }
+    }
+    if (Array.isArray(data.installments)) {
+      for (const it of data.installments) {
+        await db.execute("INSERT OR IGNORE INTO installments (id, customer_id, customer_name, phone_model, imei, imei2, total_price, advance, remaining, qist_amount, total_qists, paid_qists, next_due_date, status, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
+          [Number(it.id), Number(it.customer_id), String(it.customer_name || ""), String(it.phone_model || ""), String(it.imei || ""), String(it.imei2 || ""), Number(it.total_price ?? 0), Number(it.advance ?? 0), Number(it.remaining ?? 0), Number(it.qist_amount ?? 0), Number(it.total_qists ?? 0), Number(it.paid_qists ?? 0), String(it.next_due_date || ""), String(it.status || "active"), String(it.created_at || "")]);
+      }
+    }
+    if (Array.isArray(data.my_debts)) {
+      for (const d of data.my_debts) {
+        await db.execute("INSERT OR IGNORE INTO my_debts (id, person_name, phone, type, reason, total_amount, paid_amount, remaining, due_date, status, created_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11)",
+          [Number(d.id), String(d.person_name || ""), String(d.phone || ""), String(d.type || "supplier"), String(d.reason || ""), Number(d.total_amount ?? 0), Number(d.paid_amount ?? 0), Number(d.remaining ?? 0), String(d.due_date || ""), String(d.status || "pending"), String(d.created_at || "")]);
+      }
+    }
+    const allCustomers = await db.select<{ id: number }[]>("SELECT id FROM customers");
+    for (const cust of allCustomers) {
+      const sums = await db.select<{ udhar: number; paid: number }[]>(
+        "SELECT COALESCE(SUM(CASE WHEN type='udhar' THEN amount ELSE 0 END),0) as udhar, COALESCE(SUM(CASE WHEN type='paid' THEN amount ELSE 0 END),0) as paid FROM khata WHERE customer_id=$1",
+        [cust.id]
+      );
+      const correctUdhar = Math.max(0, (sums[0]?.udhar || 0) - (sums[0]?.paid || 0));
+      await db.execute("UPDATE customers SET total_udhar=$1 WHERE id=$2", [correctUdhar, cust.id]);
+    }
+    return { pCount, sCount, kCount, skippedKhata };
+  });
+}
