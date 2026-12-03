@@ -231,6 +231,13 @@ function SalesPageInner() {
         custName = nameToSave;
         setCustomers(await (await getDb()).select<Customer[]>("SELECT * FROM customers"));
       }
+      const accWords = ["accessories", "accessory", "charger", "cover", "handsfree", "glass", "cable", "headphone"];
+      const hasAcc = cart.some((c) => accWords.some((w) => (c.p.category || "").toLowerCase().includes(w) || c.p.name.toLowerCase().includes(w)));
+      const hasPhone = cart.some((c) => (c.p.category || "").trim().toLowerCase() !== "accessories");
+      const autoReason = !hasPhone && hasAcc ? "accessories" : "phone";
+      const autoNote = saleType === "udhar"
+        ? `Sale - ${custName}${hasPhone && hasAcc ? " - Phone + Accessories" : hasAcc ? " - Accessories" : " - Phone"}`
+        : "";
       const saleId = await saveSaleAtomic({
         items: cart.map((c) => ({
           product_id: c.p.id,
@@ -250,7 +257,8 @@ function SalesPageInner() {
         type: saleType,
         profit,
         khataAmount: saleType === "udhar" ? total : 0,
-        khataNote: saleType === "udhar" ? `Sale - ${custName}` : "",
+        khataNote: autoNote,
+        khataReason: saleType === "udhar" ? autoReason : "",
         imei: cart[0]?.imei || "",
         imei2: cart[0]?.imei2 || "",
       });

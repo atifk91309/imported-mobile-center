@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { getDb, addKhataPayment, deleteCustomerKhata, addOldUdhar, SHOP, type Customer, type KhataEntry } from "@/lib/db";
+import { getDb, addKhataPayment, deleteCustomerKhata, addOldUdhar, SHOP, WUSOOL_REASONS, wusoolReasonLabel, type Customer, type KhataEntry } from "@/lib/db";
 
 type SaleRow = { id: number; total: number; customer_id: number | null; type: string; created_at: string };
 type ItemRow = { sale_id: number; product_name: string; qty: number; price: number; unit_label?: string; unit_factor?: number; imei?: string; imei2?: string };
@@ -8,6 +8,7 @@ type ItemRow = { sale_id: number; product_name: string; qty: number; price: numb
 type CustomerFull = Customer & {
   sales: (SaleRow & { items: ItemRow[] })[];
   wusool: KhataEntry[];
+  udharEntries: KhataEntry[];
   returns: KhataEntry[];
   totalBill: number;
   totalPaid: number;
@@ -25,6 +26,8 @@ function imeiLabel(imei?: string, imei2?: string): string {
 export default function CustomersPage() {
   const [list, setList] = useState<CustomerFull[]>([]);
   const [pay, setPay] = useState<Record<number, string>>({});
+  const [payReason, setPayReason] = useState<Record<number, string>>({});
+  const [payDetail, setPayDetail] = useState<Record<number, string>>({});
   const [expanded, setExpanded] = useState<number | null>(null);
   const [search, setSearch] = useState("");
   const [printing, setPrinting] = useState(false);
@@ -83,9 +86,10 @@ export default function CustomersPage() {
       const myKhata = khataByCust.get(c.id) ?? [];
       const totalBill = myKhata.filter((k) => k.type === "udhar").reduce((a, k) => a + k.amount, 0);
       const myWusool = myKhata.filter((k) => (k.type === "paid" || k.type === "wusool") && !k.note?.startsWith("Return"));
+      const udharEntries = myKhata.filter((k) => k.type === "udhar");
       const myReturns = myKhata.filter((k) => k.note?.startsWith("Return"));
       const totalPaid = myWusool.reduce((a, k) => a + k.amount, 0);
-      return { ...c, sales: mySales, wusool: myWusool, returns: myReturns, totalBill, totalPaid };
+      return { ...c, sales: mySales, wusool: myWusool, returns: myReturns, udharEntries, totalBill, totalPaid };
     });
     setList(full);
   }
@@ -115,12 +119,19 @@ export default function CustomersPage() {
     if (paying !== null) return;
     if (!amount || amount <= 0) return alert("Wusool amount likho");
     if (amount > current) return alert(`Payment more than Udhar! Baqi Rs ${current} hai`);
-    if (!confirm(`Rs ${amount} Wusool karna hai? Baqi Rs ${current - amount} reh jayega.`)) return;
+    const reason = (payReason[id] || "").trim();
+    if (!reason) return alert("⚠️ Reason select karo — Ye paisa Phone ka hai ya Accessories ka?");
+    const detail = (payDetail[id] || "").trim();
+    if (reason === "other" && !detail) return alert("Other me detail likho — e.g. Charger ka paisa");
+    const reasonLabel = wusoolReasonLabel(reason);
+    if (!confirm(`Rs ${amount} Wusool karna hai?\nReason: ${reasonLabel}${detail ? ` - ${detail}` : ""}\nBaqi Rs ${current - amount} reh jayega.`)) return;
     setPaying(id);
     try {
-      const remaining = await addKhataPayment(id, amount);
+      const remaining = await addKhataPayment(id, amount, reason, detail);
       setPay((prev) => ({ ...prev, [id]: "" }));
-      alert(`✅ Rs ${amount} Wusool ho gaya — Baqi Rs ${remaining}`);
+      setPayReason((prev) => ({ ...prev, [id]: "" }));
+      setPayDetail((prev) => ({ ...prev, [id]: "" }));
+      alert(`✅ Rs ${amount} Wusool ho gaya — ${reasonLabel} — Baqi Rs ${remaining}`);
       void load();
     } catch (e) {
       alert("Wusool fail: " + String(e));
@@ -151,10 +162,15 @@ export default function CustomersPage() {
       return "";
     };
     const itemsHtml = c.sales.flatMap((s) => s.items).map((it) => `<tr><td style="border:2px solid #000; padding:3px 4px; text-align:left; font-weight:900;">${it.product_name.toUpperCase()}${imeiPrint(it.imei, it.imei2)}</td><td style="border:2px solid #000; padding:3px 4px; text-align:center; font-weight:900;">${Number(it.qty)}</td><td style="border:2px solid #000; padding:3px 4px; text-align:right; font-weight:900;">${Number(it.price).toFixed(2)}</td><td style="border:2px solid #000; padding:3px 4px; text-align:right; font-weight:900;">${(it.price * it.qty).toFixed(2)}</td></tr>`).join("");
-    const wusoolHtml = c.wusool.map((w) => `<tr><td style="border:2px solid #000; padding:3px 4px; font-weight:900;">${new Date(w.created_at).toLocaleDateString("en-GB")}</td><td style="border:2px solid #000; padding:3px 4px; font-weight:900;">WUSOOL</td><td style="border:2px solid #000; padding:3px 4px; text-align:right; font-weight:900;">${Number(w.amount).toFixed(2)}</td></tr>`).join("");
+    const wusoolHtml = c.wusool.map((w) => {
+      const noteText = (w.note || "").replace("Payment Received - ", "").replace("Payment Received", "");
+      const detail = noteText && noteText !== "Payment Received" ? ` - ${noteText}` : "";
+      return `<tr><td style="border:2px solid #000; padding:3px 4px; font-weight:900;">${new Date(w.created_at).toLocaleDateString("en-GB")}</td><td style="border:2px solid #000; padding:3px 4px; font-weight:900;">WUSOOL - ${wusoolReasonLabel(w.reason)}${detail}</td><td style="border:2px solid #000; padding:3px 4px; text-align:right; font-weight:900;">${Number(w.amount).toFixed(2)}</td></tr>`;
+    }).join("");
     const returnHtml = c.returns.map((w) => `<tr><td style="border:2px solid #000; padding:3px 4px; font-weight:900;">${new Date(w.created_at).toLocaleDateString("en-GB")}</td><td style="border:2px solid #000; padding:3px 4px; font-weight:900;">RETURN - ${w.note?.replace("Return ", "") ?? ""}</td><td style="border:2px solid #000; padding:3px 4px; text-align:right; font-weight:900;">-${Number(w.amount).toFixed(2)}</td></tr>`).join("");
+    const udharHtml = c.udharEntries.map((u) => `<tr><td style="border:2px solid #000; padding:3px 4px; font-weight:900;">${new Date(u.created_at).toLocaleDateString("en-GB")}</td><td style="border:2px solid #000; padding:3px 4px; font-weight:900;">UDHAR - ${wusoolReasonLabel(u.reason)} - ${u.note || ""}</td><td style="border:2px solid #000; padding:3px 4px; text-align:right; font-weight:900;">${Number(u.amount).toFixed(2)}</td></tr>`).join("");
     const totalReturn = c.returns.reduce((a, k) => a + k.amount, 0);
-    const html = `<html><head><meta charset="utf-8"><title>Khata #${c.id}</title><style>@page { size: 80mm auto; margin: 0; } * { margin:0; padding:0; box-sizing:border-box; -webkit-print-color-adjust:exact; print-color-adjust:exact; } body { font-family: Arial, Helvetica, sans-serif; font-weight:900; width:72mm; margin:0 auto; font-size:13px; color:#000; background:#fff; } h1 { font-size:22px; text-align:center; font-weight:900; } .center { text-align:center; font-weight:900; line-height:1.4; margin-top:3px; } table { width:100%; border-collapse:collapse; border:2px solid #000; margin-top:6px; } th, td { border:2px solid #000; padding:3px 4px; font-weight:900; } .tot { margin-top:6px; font-weight:900; font-size:14px; line-height:1.6; } .thanks { text-align:center; font-weight:900; margin-top:10px; }</style></head><body><h1>${SHOP.name.toUpperCase()}</h1><p class="center">${SHOP.address}<br/>${SHOP.owner}: ${SHOP.phone}<br/>KHATA SLIP<br/>Customer: ${c.name.toUpperCase()} (#${c.id})<br/>Phone: ${c.phone || "-"}${c.cnic ? `<br/>CNIC: ${c.cnic}` : ""}${c.address ? `<br/>Address: ${c.address}` : ""}${c.guarantor_name ? `<br/>Guarantor: ${c.guarantor_name} ${c.guarantor_phone || ""}` : ""}<br/>Date: ${new Date().toLocaleDateString("en-GB")}</p><div class="tot">Total Bill: Rs ${c.totalBill.toFixed(2)}<br/>Total Wusool: Rs ${c.totalPaid.toFixed(2)}<br/>Total Return: Rs ${totalReturn.toFixed(2)}<br/><b>Remaining Udhar: Rs ${c.total_udhar.toFixed(2)}</b></div><table><tr><th style="text-align:left">Item</th><th>Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th></tr>${itemsHtml || `<tr><td colspan="4" style="text-align:center">Koi item nahi</td></tr>`}</table>${c.wusool.length > 0 || c.returns.length > 0 ? `<table><tr><th>Date</th><th style="text-align:left">Detail</th><th style="text-align:right">Amount</th></tr>${wusoolHtml}${returnHtml}</table>` : ""}<p class="thanks">THANK YOU</p></body></html>`;
+    const html = `<html><head><meta charset="utf-8"><title>Khata #${c.id}</title><style>@page { size: 80mm auto; margin: 0; } * { margin:0; padding:0; box-sizing:border-box; -webkit-print-color-adjust:exact; print-color-adjust:exact; } body { font-family: Arial, Helvetica, sans-serif; font-weight:900; width:72mm; margin:0 auto; font-size:13px; color:#000; background:#fff; } h1 { font-size:22px; text-align:center; font-weight:900; } .center { text-align:center; font-weight:900; line-height:1.4; margin-top:3px; } table { width:100%; border-collapse:collapse; border:2px solid #000; margin-top:6px; } th, td { border:2px solid #000; padding:3px 4px; font-weight:900; } .tot { margin-top:6px; font-weight:900; font-size:14px; line-height:1.6; } .thanks { text-align:center; font-weight:900; margin-top:10px; }</style></head><body><h1>${SHOP.name.toUpperCase()}</h1><p class="center">${SHOP.address}<br/>${SHOP.owner}: ${SHOP.phone}<br/>KHATA SLIP<br/>Customer: ${c.name.toUpperCase()} (#${c.id})<br/>Phone: ${c.phone || "-"}${c.cnic ? `<br/>CNIC: ${c.cnic}` : ""}${c.address ? `<br/>Address: ${c.address}` : ""}${c.guarantor_name ? `<br/>Guarantor: ${c.guarantor_name} ${c.guarantor_phone || ""}` : ""}<br/>Date: ${new Date().toLocaleDateString("en-GB")}</p><div class="tot">Total Bill: Rs ${c.totalBill.toFixed(2)}<br/>Total Wusool: Rs ${c.totalPaid.toFixed(2)}<br/>Total Return: Rs ${totalReturn.toFixed(2)}<br/><b>Remaining Udhar: Rs ${c.total_udhar.toFixed(2)}</b></div><table><tr><th style="text-align:left">Item</th><th>Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th></tr>${itemsHtml || `<tr><td colspan="4" style="text-align:center">Koi item nahi</td></tr>`}</table>${c.udharEntries.length > 0 || c.wusool.length > 0 || c.returns.length > 0 ? `<table><tr><th>Date</th><th style="text-align:left">Detail</th><th style="text-align:right">Amount</th></tr>${udharHtml}${wusoolHtml}${returnHtml}</table>` : ""}<p class="thanks">THANK YOU</p></body></html>`;
     await new Promise<void>((resolve) => {
       const old = document.getElementById("print-frame");
       if (old) old.remove();
@@ -266,6 +282,22 @@ export default function CustomersPage() {
 
             {expanded === c.id && (
               <div className="px-5 pb-4 border-t pt-3">
+                {c.udharEntries.length > 0 && (
+                  <div className="mt-1 mb-3">
+                    <p className="font-black text-sm">📒 Udhar History - {c.name}</p>
+                    <div className="space-y-1 mt-2">
+                      {c.udharEntries.map((u) => (
+                        <div key={u.id} className="flex justify-between text-sm bg-amber-50 rounded-lg px-3 py-2">
+                          <span className="text-amber-800 font-bold">
+                            Rs {u.amount.toLocaleString()} • {wusoolReasonLabel(u.reason)}
+                            {u.note ? <span className="block text-[11px] font-bold text-slate-600">📝 {u.note}</span> : null}
+                          </span>
+                          <span className="text-xs text-slate-500">{new Date(u.created_at).toLocaleString("en-GB")}</span>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
                 <p className="font-black text-sm">🛒 Items Bought ({c.sales.reduce((a, s) => a + s.items.length, 0)})</p>
                 <div className="space-y-2 mt-2">
                   {c.sales.flatMap((s) => s.items).map((it, idx) => (
@@ -280,12 +312,15 @@ export default function CustomersPage() {
                 <div className="mt-4">
                   <p className="font-bold text-sm">Wusool History - {c.name}</p>
                   <div className="space-y-1 mt-2">
-                    {c.wusool.map((w) => (
-                      <div key={w.id} className="flex justify-between text-sm bg-emerald-50 rounded-lg px-3 py-2">
-                        <span className="text-emerald-700 font-bold">Rs {w.amount.toLocaleString()}</span>
-                        <span className="text-xs text-slate-500">{new Date(w.created_at).toLocaleString("en-GB")} <button onClick={() => void printCustomer(c)} disabled={printing} className="bg-slate-900 text-white px-2 py-0.5 rounded text-[10px] ml-1 disabled:opacity-50">Print</button></span>
-                      </div>
-                    ))}
+                    {c.wusool.map((w) => {
+                      const noteText = (w.note || "").replace("Payment Received - ", "").replace("Payment Received", "").trim();
+                      return (
+                        <div key={w.id} className="flex justify-between text-sm bg-emerald-50 rounded-lg px-3 py-2">
+                          <span className="text-emerald-700 font-bold">Rs {w.amount.toLocaleString()} <span className="text-[11px] bg-white px-1.5 py-0.5 rounded font-bold text-slate-600">{wusoolReasonLabel(w.reason)}{noteText ? ` - ${noteText}` : ""}</span></span>
+                          <span className="text-xs text-slate-500">{new Date(w.created_at).toLocaleString("en-GB")} <button onClick={() => void printCustomer(c)} disabled={printing} className="bg-slate-900 text-white px-2 py-0.5 rounded text-[10px] ml-1 disabled:opacity-50">Print</button></span>
+                        </div>
+                      );
+                    })}
                     {c.wusool.length === 0 && <p className="text-slate-400 text-sm">Abhi tak koi Wusool nahi hua</p>}
                   </div>
                 </div>
@@ -315,6 +350,24 @@ export default function CustomersPage() {
                   <button onClick={() => void addPayment(c.id, Number(pay[c.id] || 0), c.total_udhar)} disabled={paying === c.id} className="bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">{paying === c.id ? "Saving..." : "Wusool"}</button>
                   <button onClick={() => void printCustomer(c)} disabled={printing} className="bg-slate-100 px-4 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">🖨️ Print</button>
                 </div>
+                <div className="flex gap-2 mt-2">
+                  <select
+                    value={payReason[c.id] || ""}
+                    onChange={(e) => setPayReason((prev) => ({ ...prev, [c.id]: e.target.value }))}
+                    className="flex-1 bg-white border px-3 py-2.5 rounded-xl text-sm font-bold outline-none"
+                  >
+                    <option value="">⚠️ Reason Select Karo — Ye paisa kis cheez ka hai?</option>
+                    {WUSOOL_REASONS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+                  </select>
+                </div>
+                {(payReason[c.id] === "other" || payReason[c.id] === "accessories") && (
+                  <input
+                    value={payDetail[c.id] || ""}
+                    onChange={(e) => setPayDetail((prev) => ({ ...prev, [c.id]: e.target.value }))}
+                    placeholder={payReason[c.id] === "accessories" ? "🎧 Kya liya tha? e.g. Charger, Cover, Handsfree" : "📝 Detail likho — e.g. Charger ka paisa"}
+                    className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500 mt-2"
+                  />
+                )}
                 <div className="flex justify-between text-sm mt-3">
                   <span className="font-bold">Total Paid: Rs {c.totalPaid.toLocaleString()}</span>
                   <span className="font-bold text-blue-500">Remaining: Rs {c.total_udhar.toLocaleString()}</span>

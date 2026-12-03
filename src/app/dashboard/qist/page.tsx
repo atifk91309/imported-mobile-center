@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { getDb, createQistSale, payQist, deleteInstallment, SHOP, type Installment, type Product } from "@/lib/db";
+import { getDb, createQistSale, payQist, deleteInstallment, SHOP, WUSOOL_REASONS, wusoolReasonLabel, type Installment, type Product } from "@/lib/db";
 
 function imeiLabel(imei?: string, imei2?: string): string {
   const a = (imei || "").trim();
@@ -18,6 +18,8 @@ export default function QistPage() {
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
   const [payAmt, setPayAmt] = useState<Record<number, string>>({});
+  const [payReason, setPayReason] = useState<Record<number, string>>({});
+  const [payDetail, setPayDetail] = useState<Record<number, string>>({});
 
   // ✅ NAYA — Suggestion ke liye
   const [stockList, setStockList] = useState<Product[]>([]);
@@ -94,11 +96,17 @@ export default function QistPage() {
     const amt = Number(payAmt[inst.id] || inst.qist_amount || 0);
     if (!amt || amt <= 0) return alert("Qist amount likho");
     if (amt > inst.remaining) return alert(`Baqi sirf Rs ${inst.remaining} hai`);
-    if (!confirm(`${inst.customer_name} ki Qist Rs ${amt} wusool karni hai?\nBaqi Rs ${inst.remaining - amt} reh jayega.`)) return;
+    const reason = (payReason[inst.id] || "phone").trim() || "phone";
+    const detail = (payDetail[inst.id] || "").trim();
+    if (reason === "other" && !detail) return alert("Other me detail likho — e.g. Charger ka paisa");
+    const reasonLabel = wusoolReasonLabel(reason);
+    if (!confirm(`${inst.customer_name} ki Qist Rs ${amt} wusool karni hai?\nReason: ${reasonLabel}${detail ? ` - ${detail}` : ""}\nPhone: ${inst.phone_model}\nBaqi Rs ${inst.remaining - amt} reh jayega.`)) return;
     try {
-      await payQist(inst.id, amt);
-      alert(`✅ Qist Rs ${amt} wusool ho gayi`);
+      await payQist(inst.id, amt, reason, detail);
+      alert(`✅ Qist Rs ${amt} wusool ho gayi — ${reasonLabel}`);
       setPayAmt((m) => ({ ...m, [inst.id]: "" }));
+      setPayReason((m) => ({ ...m, [inst.id]: "" }));
+      setPayDetail((m) => ({ ...m, [inst.id]: "" }));
       void load();
     } catch (e) { alert("Qist fail: " + String(e)); }
   }
@@ -215,6 +223,7 @@ export default function QistPage() {
           const isLate = i.status === "active" && i.next_due_date && i.next_due_date < today;
           const isToday = i.status === "active" && i.next_due_date === today;
           const progress = i.total_price > 0 ? Math.round(((i.total_price - i.remaining) / i.total_price) * 100) : 0;
+          const reasonVal = payReason[i.id] || "phone";
           return (
             <div key={i.id} className="bg-white rounded-2xl border p-4">
               <div className="flex justify-between items-start">
@@ -231,9 +240,26 @@ export default function QistPage() {
               <div className="h-2 bg-slate-100 rounded-full mt-3 overflow-hidden"><div className="h-full bg-emerald-500" style={{ width: `${progress}%` }} /></div>
               <p className="text-[11px] text-slate-400 mt-1">{progress}% paid</p>
               {i.status === "active" && (
-                <div className="flex gap-2 mt-3">
-                  <input type="number" className="flex-1 bg-slate-50 border px-3 py-2.5 rounded-xl text-sm outline-none" placeholder={`Qist Amount — ${i.qist_amount}`} value={payAmt[i.id] || ""} onChange={(e) => setPayAmt((m) => ({ ...m, [i.id]: e.target.value }))} />
-                  <button onClick={() => void doPayQist(i)} className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm">💰 Qist Wusool</button>
+                <div className="space-y-2 mt-3">
+                  <div className="flex gap-2">
+                    <input type="number" className="flex-1 bg-slate-50 border px-3 py-2.5 rounded-xl text-sm outline-none" placeholder={`Qist Amount — ${i.qist_amount}`} value={payAmt[i.id] || ""} onChange={(e) => setPayAmt((m) => ({ ...m, [i.id]: e.target.value }))} />
+                    <button onClick={() => void doPayQist(i)} className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm">💰 Qist Wusool</button>
+                  </div>
+                  <select
+                    value={reasonVal}
+                    onChange={(e) => setPayReason((m) => ({ ...m, [i.id]: e.target.value }))}
+                    className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm font-bold outline-none"
+                  >
+                    {WUSOOL_REASONS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+                  </select>
+                  {(reasonVal === "other" || reasonVal === "accessories") && (
+                    <input
+                      value={payDetail[i.id] || ""}
+                      onChange={(e) => setPayDetail((m) => ({ ...m, [i.id]: e.target.value }))}
+                      placeholder={reasonVal === "accessories" ? "🎧 Kya tha? e.g. Charger, Cover" : "📝 Detail likho — e.g. Charger ka paisa"}
+                      className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none"
+                    />
+                  )}
                 </div>
               )}
               {i.remaining === 0 && (

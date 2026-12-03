@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { getDb, addMyDebt, payMyDebt, SHOP, type MyDebt } from "@/lib/db";
+import { getDb, addMyDebt, payMyDebt, SHOP, WUSOOL_REASONS, wusoolReasonLabel, type MyDebt } from "@/lib/db";
 
 type DebtWithPayments = MyDebt & { payments: { id: number; amount: number; note: string; created_at: string }[] };
 
@@ -11,6 +11,8 @@ export default function MyDebtsPage() {
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
   const [payAmt, setPayAmt] = useState<Record<number, string>>({});
+  const [payReason, setPayReason] = useState<Record<number, string>>({});
+  const [payDetail, setPayDetail] = useState<Record<number, string>>({});
   const [expanded, setExpanded] = useState<number | null>(null);
 
   const [personName, setPersonName] = useState("");
@@ -50,11 +52,18 @@ export default function MyDebtsPage() {
     const amt = Number(payAmt[d.id] || 0);
     if (!amt || amt <= 0) return alert("Amount likho");
     if (amt > d.remaining) return alert(`Baqi sirf Rs ${d.remaining} dena hai`);
-    if (!confirm(`${d.person_name} ko Rs ${amt} dena hai?\nBaqi Rs ${d.remaining - amt} reh jayega.`)) return;
+    const reasonVal = (payReason[d.id] || "phone").trim() || "phone";
+    const detail = (payDetail[d.id] || "").trim();
+    if (reasonVal === "other" && !detail) return alert("Other me detail likho — e.g. Charger ka paisa");
+    const reasonLabel = wusoolReasonLabel(reasonVal);
+    const note = detail ? `${reasonLabel} - ${detail}` : `${reasonLabel} - Qarz: ${d.reason}`;
+    if (!confirm(`${d.person_name} ko Rs ${amt} dena hai?\nReason: ${note}\nBaqi Rs ${d.remaining - amt} reh jayega.`)) return;
     try {
-      await payMyDebt(d.id, amt, "Payment diya");
-      alert(`✅ Rs ${amt} de diya — Baqi Rs ${d.remaining - amt}`);
+      await payMyDebt(d.id, amt, note);
+      alert(`✅ Rs ${amt} de diya — ${reasonLabel} — Baqi Rs ${d.remaining - amt}`);
       setPayAmt((m) => ({ ...m, [d.id]: "" }));
+      setPayReason((m) => ({ ...m, [d.id]: "" }));
+      setPayDetail((m) => ({ ...m, [d.id]: "" }));
       void load();
     } catch (e) { alert("Fail: " + String(e)); }
   }
@@ -126,16 +135,35 @@ export default function MyDebtsPage() {
                   <div className="space-y-1 mb-3">
                     {d.payments.map((p) => (
                       <div key={p.id} className="flex justify-between text-sm bg-emerald-50 rounded-lg px-3 py-2">
-                        <span className="text-emerald-700 font-bold">Rs {p.amount.toLocaleString()} diya • {p.note}</span>
+                        <span className="text-emerald-700 font-bold">Rs {p.amount.toLocaleString()} diya • {p.note === "Payment diya" ? "📒 Purana - Reason nahi likha tha" : p.note}</span>
                         <span className="text-xs text-slate-500">{new Date(p.created_at).toLocaleString("en-GB")}</span>
                       </div>
                     ))}
                   </div>
                 )}
                 {d.status === "pending" && (
-                  <div className="flex gap-2">
-                    <input type="number" className="flex-1 bg-slate-50 border px-3 py-2.5 rounded-xl text-sm outline-none" placeholder={`Kitna dena hai? Baqi Rs ${d.remaining}`} value={payAmt[d.id] || ""} onChange={(e) => setPayAmt((m) => ({ ...m, [d.id]: e.target.value }))} />
-                    <button onClick={() => void doPay(d)} className="bg-red-600 hover:bg-red-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm">💸 Paisa De Diya</button>
+                  <div className="space-y-2">
+                    <div className="flex gap-2">
+                      <input type="number" className="flex-1 bg-slate-50 border px-3 py-2.5 rounded-xl text-sm outline-none" placeholder={`Kitna dena hai? Baqi Rs ${d.remaining}`} value={payAmt[d.id] || ""} onChange={(e) => setPayAmt((m) => ({ ...m, [d.id]: e.target.value }))} />
+                      <button onClick={() => void doPay(d)} className="bg-red-600 hover:bg-red-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm">💸 Paisa De Diya</button>
+                    </div>
+                    <select
+                      value={payReason[d.id] || ""}
+                      onChange={(e) => setPayReason((m) => ({ ...m, [d.id]: e.target.value }))}
+                      className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm font-bold outline-none"
+                    >
+                      <option value="">⚠️ Reason Select Karo — Ye paisa kis cheez ka hai?</option>
+                      {WUSOOL_REASONS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+                    </select>
+                    {(payReason[d.id] === "other" || payReason[d.id] === "accessories") && (
+                      <input
+                        value={payDetail[d.id] || ""}
+                        onChange={(e) => setPayDetail((m) => ({ ...m, [d.id]: e.target.value }))}
+                        placeholder={payReason[d.id] === "accessories" ? "🎧 Kya tha? e.g. Charger, Cover" : "📝 Detail likho — e.g. Charger ka paisa"}
+                        className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none"
+                      />
+                    )}
+                    <p className="text-[11px] text-slate-500">Qarz ki wajah: {d.reason} — Agar yehi paisa hai to Phone wala Reason select karo.</p>
                   </div>
                 )}
               </div>

@@ -201,10 +201,9 @@ export default function ProductsPage() {
         {barcodeNotice && <p className="bg-amber-50 border border-amber-200 text-amber-800 px-3 py-2 rounded-xl text-sm font-bold mb-3">{barcodeNotice}</p>}
         <div className="grid grid-cols-5 gap-3">
           <input className={`${input} col-span-2`} placeholder="Mobile Name * e.g iPhone 13 / Samsung A54 / Vivo Y22" value={form.name} onChange={(e) => onNameChange(e.target.value)} />
-          <input className={input} list="imc-categories" placeholder="Category - e.g. iPhone" value={form.category} onChange={(e) => onCategoryChange(e.target.value)} />
-          <datalist id="imc-categories">
-            {allCategories.map((c) => (<option key={c} value={c} />))}
-          </datalist>
+          <select className={input} value={form.category} onChange={(e) => onCategoryChange(e.target.value)}>
+  {allCategories.map((c) => (<option key={c} value={c}>{c}</option>))}
+</select>
           <input className={input} placeholder="Company (optional)" value={form.company} onChange={(e) => setForm({ ...form, company: e.target.value })} />
           <input className={`${input} bg-amber-50`} placeholder="Barcode (scan gun se) - khaali bhi chhor sakte ho" value={form.barcode} onChange={(e) => setForm({ ...form, barcode: e.target.value })} />
         </div>

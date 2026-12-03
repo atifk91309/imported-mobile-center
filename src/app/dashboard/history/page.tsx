@@ -232,7 +232,7 @@ export default function History() {
                           {s.items.length === 0 && <p className="font-bold text-sm">Sale #{s.id}</p>}
                         </div>
                         <p className="text-xs text-slate-500 mt-1">
-                          Rs {s.total.toLocaleString()} • Profit Rs {(s.profit ?? 0).toLocaleString()} • {new Date(s.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} • {s.type === "udhar" ? s.customerName : "other"} • {expanded === s.id ? "▲ Hide" : "▼ Return / Details"}
+                          Rs {s.total.toLocaleString()} • Profit Rs {(s.profit ?? 0).toLocaleString()} • {new Date(s.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} • {s.type === "udhar" ? s.customerName : "Walk-in • Cash"} • {expanded === s.id ? "▲ Hide" : "▼ Return / Details"}
                         </p>
                       </div>
                       <div className="text-right shrink-0 ml-4 flex flex-col items-end gap-1">
