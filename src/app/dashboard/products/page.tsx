@@ -25,6 +25,11 @@ export default function ProductsPage() {
   const [editId, setEditId] = useState<number | null>(null);
   const [barcodeNotice, setBarcodeNotice] = useState("");
   const [saving, setSaving] = useState(false);
+  // ✅ NAYA — Tauri me confirm() kaam nahi karta, is liye apna popup:
+  const [pendingDelete, setPendingDelete] = useState<{ id: number; name: string } | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  // ✅ NAYA — Other dabane pe Nokia / Motorola / OnePlus likhne ke liye:
+  const [customCategory, setCustomCategory] = useState("");
   const PAGE_SIZE = 50;
 
   useEffect(() => {
@@ -71,8 +76,12 @@ export default function ProductsPage() {
     setStockValue(v[0]?.v ?? 0);
     setStockSellValue(v[0]?.s ?? 0);
   }
+  
+ 
   // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { void loadCategories(); void load(page, search, catFilter); }, [page, catFilter]);
+  useEffect(() => { void loadCategories(); void load(page, search, catFilter); }, 
+   // eslint-disable-next-line react-hooks/exhaustive-deps
+  [page, catFilter]);
   async function onSearch(q: string) { setSearch(q); setPage(0); void load(0, q, catFilter); }
   function onCat(c: string) { setCatFilter(c); setPage(0); void load(0, search, c); }
   function clearSearch() { void onSearch(""); }
@@ -80,14 +89,18 @@ export default function ProductsPage() {
   function onNameChange(name: string) {
     setForm((f) => ({ ...f, name }));
   }
+  // ✅ NAYA — Other se hat ke koi aur select kiya to custom saaf:
   function onCategoryChange(cat: string) {
     setForm((f) => ({ ...f, category: cat }));
+    if (cat !== "Other") setCustomCategory("");
   }
 
   async function save() {
     if (saving) return;
     if (!form.name || !form.price) return alert("Name & Price required");
-    const cleanCat = form.category.trim() || "iPhone";
+    // ✅ NAYA — Other hai to custom wali brand use hogi, warna wahi category:
+    if (form.category === "Other" && !customCategory.trim()) return alert("⚠️ Brand likho — e.g. Nokia / Motorola / OnePlus");
+    const cleanCat = form.category === "Other" ? customCategory.trim() : (form.category.trim() || "iPhone");
     const cleanBarcode = normalizeBarcode(form.barcode.trim());
     if (cleanBarcode) {
       const db = await getDb();
@@ -134,30 +147,47 @@ export default function ProductsPage() {
         base_unit: "pcs",
       });
       setForm({ name: "", price: "", cost: "", barcode: "", imei: "", imei2: "", stock: "", category: "iPhone", company: "", condition: "Used", warranty_days: "" }); setEditId(null); setBarcodeNotice("");
-      void load(); void loadCategories();
+      setCustomCategory("");
+      setPage(0); // ✅ Page 1 pe wapis — naya product upar dikhega
+      void load(0, search, catFilter); void loadCategories();
     } finally { setSaving(false); }
   }
 
+  // ✅ NAYA — Purana Nokia product Edit karo to Other + Nokia wapis dikhega:
   function edit(p: Product) {
     setEditId(p.id); setBarcodeNotice("");
-    setForm({ name: p.name, price: String(p.price), cost: String(p.cost), barcode: p.barcode, imei: p.imei || "", imei2: p.imei2 || "", stock: String(p.stock), category: p.category || "iPhone", company: p.company || "", condition: p.condition || "Used", warranty_days: String(p.warranty_days || "") });
+    const known = DEFAULT_CATEGORIES.includes(p.category || "iPhone");
+    setForm({ name: p.name, price: String(p.price), cost: String(p.cost), barcode: p.barcode, imei: p.imei || "", imei2: p.imei2 || "", stock: String(p.stock), category: known ? (p.category || "iPhone") : "Other", company: p.company || "", condition: p.condition || "Used", warranty_days: String(p.warranty_days || "") });
+    setCustomCategory(known ? "" : (p.category || ""));
     window.scrollTo({ top: 0, behavior: "smooth" });
   }
 
   function cancelEdit() {
     setEditId(null); setBarcodeNotice("");
+    setCustomCategory("");
     setForm({ name: "", price: "", cost: "", barcode: "", imei: "", imei2: "", stock: "", category: "iPhone", company: "", condition: "Used", warranty_days: "" });
   }
 
+  // ✅ NAYA — del() ab confirm() nahi mangta, sirf popup kholta hai:
   async function del(id: number, name: string) {
     const db = await getDb();
     const used = await db.select<{ c: number }[]>("SELECT COUNT(*) as c FROM sale_items WHERE product_id=$1", [id]);
     if ((used[0]?.c ?? 0) > 0) {
       return alert(`⛔ "${name}" delete nahi ho sakta — iski ${used[0]?.c} sale history hai.\n\nAgar bechna band karna hai to Stock 0 kar do, Edit se. Delete karne se purana hisaab kharab ho jayega.`);
     }
-    await deleteProduct(id);
-    alert(`"${name}" deleted successfully`);
-    void load(); void loadCategories();
+    setPendingDelete({ id, name });
+  }
+
+  // ✅ NAYA — Asli delete, popup ke YES button se chalega:
+  async function doDelete() {
+    if (!pendingDelete || deleting) return;
+    setDeleting(true);
+    try {
+      await deleteProduct(pendingDelete.id);
+      alert(`"${pendingDelete.name}" deleted successfully`);
+      setPendingDelete(null);
+      void load(); void loadCategories();
+    } finally { setDeleting(false); }
   }
 
   const input = "bg-slate-50 border px-4 py-3 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 w-full text-sm";
@@ -196,7 +226,7 @@ export default function ProductsPage() {
       <div className="bg-white p-5 rounded-2xl border mt-4">
         <div className="flex justify-between items-center mb-3">
           <h3 className="font-black">{editId ? "✏️ Edit Product" : "➕ Add New Mobile - IMPORTED Mobile Center"}</h3>
-          {form.name && <span className="text-xs bg-green-100 text-green-700 px-2 py-1 rounded-full font-bold">{form.category} • {form.condition}</span>}
+          {form.name && <span className="text-xs bg-green-100 text-green-700 px-2 py-1 rounded-full font-bold">{form.category === "Other" && customCategory ? customCategory : form.category} • {form.condition}</span>}
         </div>
         {barcodeNotice && <p className="bg-amber-50 border border-amber-200 text-amber-800 px-3 py-2 rounded-xl text-sm font-bold mb-3">{barcodeNotice}</p>}
         <div className="grid grid-cols-5 gap-3">
@@ -207,6 +237,13 @@ export default function ProductsPage() {
           <input className={input} placeholder="Company (optional)" value={form.company} onChange={(e) => setForm({ ...form, company: e.target.value })} />
           <input className={`${input} bg-amber-50`} placeholder="Barcode (scan gun se) - khaali bhi chhor sakte ho" value={form.barcode} onChange={(e) => setForm({ ...form, barcode: e.target.value })} />
         </div>
+        {/* ✅ NAYA — Other select kiya to ye box khulega: */}
+        {form.category === "Other" && (
+          <div className="grid grid-cols-5 gap-3 mt-3">
+            <input className={`${input} col-span-2 bg-amber-50 font-bold`} placeholder="✍️ Brand likho — e.g. Nokia / Motorola / OnePlus / Sony" value={customCategory} onChange={(e) => setCustomCategory(e.target.value)} />
+            <p className="col-span-3 flex items-center text-xs font-bold text-amber-700">👆 Yehi naam Category ban ke save hoga — upar filter me bhi aa jayega</p>
+          </div>
+        )}
         <div className="grid grid-cols-5 gap-3 mt-3">
           <input className={`${input} bg-blue-50`} placeholder="Sale Price *" type="number" value={form.price} onChange={(e) => setForm({ ...form, price: e.target.value })} />
           <input className={input} placeholder="Cost Price" type="number" value={form.cost} onChange={(e) => setForm({ ...form, cost: e.target.value })} />
@@ -229,7 +266,7 @@ export default function ProductsPage() {
       <div className="bg-white rounded-2xl border mt-4 overflow-hidden">
         <table className="w-full text-sm"><thead><tr className="bg-slate-50 text-left text-slate-500"><th className="px-5 py-3 font-bold">Mobile</th><th className="px-3 py-3 font-bold">Category</th><th className="px-3 py-3 font-bold">IMEI / Barcode</th><th className="px-3 py-3 font-bold">Price</th><th className="px-3 py-3 font-bold">Cost</th><th className="px-3 py-3 font-bold">Profit</th><th className="px-3 py-3 font-bold">Stock</th><th className="px-3 py-3 font-bold">Total Buy</th><th className="px-3 py-3 font-bold text-right">Action</th></tr></thead>
           <tbody>{list.map((p) => (
-            <tr key={p.id} className="border-t hover:bg-slate-50"><td className="px-5 py-3 font-bold">{p.name}<p className="text- text-slate-400 font-normal">{p.company || ""} • {p.condition || "Used"}{p.warranty_days ? ` • ${p.warranty_days} din warranty` : ""}</p></td><td className="px-3 py-3"><span className="px-2 py-1 rounded-full text- font-bold bg-slate-100 text-slate-600">{p.category || "iPhone"}</span></td><td className="px-3 py-3 text-slate-500 font-mono text-xs">{p.imei ? `IMEI 1: ${p.imei}` : "—"}{p.imei2 ? <><br />IMEI 2: {p.imei2}</> : null}<br /><span className="text-[10px]">{p.barcode || ""}</span></td><td className="px-3 py-3 font-bold text-blue-600">Rs {p.price}</td><td className="px-3 py-3">Rs {p.cost}</td><td className="px-3 py-3 text-blue-600 font-bold">Rs {p.price - p.cost}</td><td className="px-3 py-3"><span className={`px-2.5 py-1 rounded-full text-xs font-bold ${p.stock <= 0 ? "bg-blue-100 text-blue-700" : p.stock <= 5 ? "bg-amber-100 text-amber-700" : "bg-green-100 text-green-700"}`}>{p.stock <= 0 ? "Out of Stock" : `${p.stock} pcs in stock`}</span></td><td className="px-3 py-3 font-bold text-slate-700">Rs {(p.cost * Math.max(0, p.stock)).toLocaleString()}</td><td className="px-3 py-3 text-right"><button onClick={() => edit(p)} className="bg-blue-50 text-blue-700 px-3 py-1.5 rounded-lg font-bold mr-2">Edit</button><button onClick={() => void del(p.id, p.name)} className="bg-red-50 text-red-600 hover:bg-red-100 px-3 py-1.5 rounded-lg font-bold">Delete</button></td></tr>
+            <tr key={p.id} className="border-t hover:bg-slate-50"><td className="px-5 py-3 font-bold">{p.name}<p className="text-xs text-slate-400 font-normal">{p.company || ""} • {p.condition || "Used"}{p.warranty_days ? ` • ${p.warranty_days} din warranty` : ""}</p></td><td className="px-3 py-3"><span className="px-2 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-600">{p.category || "iPhone"}</span></td><td className="px-3 py-3 text-slate-500 font-mono text-xs">{p.imei ? `IMEI 1: ${p.imei}` : "—"}{p.imei2 ? <><br />IMEI 2: {p.imei2}</> : null}<br /><span className="text-[10px]">{p.barcode || ""}</span></td><td className="px-3 py-3 font-bold text-blue-600">Rs {p.price}</td><td className="px-3 py-3">Rs {p.cost}</td><td className="px-3 py-3 text-blue-600 font-bold">Rs {p.price - p.cost}</td><td className="px-3 py-3"><span className={`px-2.5 py-1 rounded-full text-xs font-bold ${p.stock <= 0 ? "bg-blue-100 text-blue-700" : p.stock <= 5 ? "bg-amber-100 text-amber-700" : "bg-green-100 text-green-700"}`}>{p.stock <= 0 ? "Out of Stock" : `${p.stock} pcs in stock`}</span></td><td className="px-3 py-3 font-bold text-slate-700">Rs {(p.cost * Math.max(0, p.stock)).toLocaleString()}</td><td className="px-3 py-3 text-right"><button onClick={() => edit(p)} className="bg-blue-50 text-blue-700 px-3 py-1.5 rounded-lg font-bold mr-2">Edit</button><button onClick={() => void del(p.id, p.name)} className="bg-red-50 text-red-600 hover:bg-red-100 px-3 py-1.5 rounded-lg font-bold">Delete</button></td></tr>
           ))}</tbody></table>
         {list.length === 0 && <p className="p-8 text-center text-slate-400">No products found — {catFilter !== "All" ? `Is category (${catFilter}) me koi mobile nahi` : "Add karo"}</p>}
         <div className="flex justify-between items-center p-4 border-t">
@@ -238,6 +275,21 @@ export default function ProductsPage() {
           <button disabled={page + 1 >= totalPages} onClick={() => setPage((p) => p + 1)} className="bg-slate-100 px-4 py-2 rounded-lg font-bold disabled:opacity-40">Next →</button>
         </div>
       </div>
+
+      {/* ✅ NAYA — Delete Confirm Popup (Tauri-safe, confirm() nahi) */}
+      {pendingDelete && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
+            <p className="text-4xl text-center">⚠️</p>
+            <p className="font-black text-center mt-2 text-lg">&quot;{pendingDelete.name}&quot; DELETE karna hai?</p>
+            <p className="text-slate-500 text-sm text-center mt-1">Ye wapis nahi aayega. Pakka?</p>
+            <div className="flex gap-2 mt-4">
+              <button onClick={() => setPendingDelete(null)} disabled={deleting} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Nahi</button>
+              <button onClick={() => void doDelete()} disabled={deleting} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{deleting ? "⏳ Deleting..." : "🗑️ Haan, Delete Karo"}</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

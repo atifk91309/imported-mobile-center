@@ -26,6 +26,7 @@ function barcodesMatch(a: string, b: string): boolean {
 }
 function cleanScan(v: string): string {
   const q = v.trim();
+  if (/^\d{15}$/.test(q)) return q;
   if (/^\d+$/.test(q) && q.length > 13) return q.slice(-13);
   if (q.length > 6 && q.length % 2 === 0) {
     const half = q.slice(0, q.length / 2);
@@ -69,6 +70,8 @@ function SalesPageInner() {
   const [paperSize, setPaperSize] = useState<PaperSize>("80mm");
   const [printing, setPrinting] = useState(false);
   const [checkingOut, setCheckingOut] = useState(false);
+  const [pendingReturn, setPendingReturn] = useState<{ sale: RecentSale; item: ItemRow; qty: number } | null>(null);
+  const [returning, setReturning] = useState(false);
   const displayedProducts = products.slice(0, visibleCount);
 
   useEffect(() => {
@@ -84,7 +87,6 @@ function SalesPageInner() {
     try { localStorage.setItem("imc-paper-size", v); } catch { /* ignore */ }
   }
 
-  // ✅ MOBILE: hamesha pcs, qty hamesha 1 ka step
   function getSelectedUnit(p: Product): { label: string; factor: number; price: number; cost: number } {
     return { label: "pcs", factor: 1, price: p.price, cost: p.cost };
   }
@@ -126,7 +128,9 @@ function SalesPageInner() {
     } catch (e) { console.error(e); }
   }
   // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { void load(); }, []);
+  useEffect(() => { void load(); }, 
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  []);
   useEffect(() => { void loadRecent(period); }, [period]);
 
   async function searchProducts(q: string) {
@@ -141,11 +145,13 @@ function SalesPageInner() {
     setProducts(all);
   }
 
-  function findByBarcode(q: string, list: Product[]): Product | null {
-    const exact = list.find((p) => barcodesMatch(p.barcode || "", q));
-    if (exact) return exact;
-    return list.find((p) => normalizeBarcode(p.barcode || "").includes(normalizeBarcode(q)) && normalizeBarcode(q).length >= 4) || null;
-  }
+    function findByBarcode(q: string, list: Product[]): Product | null {
+      const exact = list.find((p) => barcodesMatch(p.barcode || "", q));
+      if (exact) return exact;
+      const byImei = list.find((p) => (p.imei || "").trim() === q || (p.imei2 || "").trim() === q);
+      if (byImei) return byImei;
+      return list.find((p) => normalizeBarcode(p.barcode || "").includes(normalizeBarcode(q)) && normalizeBarcode(q).length >= 4) || null;
+    }
 
   async function handleSearchKey(e: React.KeyboardEvent<HTMLInputElement>) {
     if (e.key !== "Enter") return;
@@ -179,9 +185,9 @@ function SalesPageInner() {
   const getPriceText = (p: Product) => priceMap[p.id] ?? String(p.price);
   const numQty = (id: number) => Number(qtyMap[id] ?? 1) || 0;
   const numPrice = (p: Product) => Number(priceMap[p.id] ?? p.price) || 0;
-  const getStep = () => 1;
+   
   const getQuickWeights = () => [1, 2, 5, 10];
-  const getUnitLabel = () => "pcs";
+   
 
   const bumpQty = (p: Product, d: number) => {
     const cur = Number(qtyMap[p.id] ?? 1) || 1;
@@ -214,6 +220,8 @@ function SalesPageInner() {
 
   async function checkout() {
     if (checkingOut) return;
+    // ✅ FIXED — Phone bhi Udhar pe bik sakta hai. Udhar = poora paisa baqi. Qist alag cheez hai (kiston me).
+    // ❌ Yahan pehle Phone-Udhar rokne wala if tha, wo DELETE kar diya hai.
     if (cart.length === 0) return alert("Cart empty");
     if (cart.some((c) => Number(c.qty || 0) <= 0 || Number(c.price || 0) <= 0)) return alert("Cart me Qty / Price khaali hai — pehle likho");
     const finalUdharName = udharName.trim() || udharPhone.trim();
@@ -272,10 +280,16 @@ function SalesPageInner() {
     }
   }
 
-  async function handlePartialReturn(sale: RecentSale, item: ItemRow, qty: number) {
+  function handlePartialReturn(sale: RecentSale, item: ItemRow, qty: number) {
     if (qty <= 0) return alert("Return Qty 0 se zyada likho");
     if (qty > item.qty) return alert(`Sirf ${item.qty} hi return ho sakta hai`);
-    if (!confirm(`${item.product_name} x${qty} Return karna hai? Stock wapis ayega.`)) return;
+    setPendingReturn({ sale, item, qty });
+  }
+
+  async function doReturn() {
+    if (!pendingReturn || returning) return;
+    const { sale, item, qty } = pendingReturn;
+    setReturning(true);
     try {
       await processReturn({
         saleId: sale.id, itemId: item.id,
@@ -286,9 +300,11 @@ function SalesPageInner() {
         unitFactor: 1,
       });
       alert(`✅ ${item.product_name} x${qty} Return ho gaya — Rs ${(item.price * qty).toFixed(2)} customer ko WAPIS do`);
+      setPendingReturn(null);
       setReturnQty({});
       void load();
     } catch (e) { alert("Return fail: " + String(e)); }
+    finally { setReturning(false); }
   }
 
   async function openPrintWindow(html: string, title: string) {
@@ -318,10 +334,8 @@ function SalesPageInner() {
   const is58 = paperSize === "58mm";
   const pageW = is58 ? "58mm" : "80mm";
   const bodyW = is58 ? "48mm" : "72mm";
-  // ✅ FIX: 58mm pe font chhota + .00 hataya — 300.00 ki jagah 300
   const fontSize = is58 ? "11px" : "13px";
   const pad = is58 ? "2px 2px" : "3px 4px";
-  // ✅ NAYA: 58mm = Amt, 80mm = Amount
   const amtLabel = is58 ? "Amt" : "Amount";
   const fmt = (n: number) => is58 ? String(Math.round(Number(n || 0))) : Number(n || 0).toFixed(2);
   const imeiHtml = (imei?: string, imei2?: string) => {
@@ -400,7 +414,7 @@ function SalesPageInner() {
             </div>
             <button type="button" onClick={() => router.push(cleanMode ? "/dashboard/sales" : "/dashboard/sales?clean=1")} className="bg-slate-900 text-white px-4 py-3 rounded-xl font-black text-sm whitespace-nowrap shrink-0">{cleanMode ? "⬅️ Full POS" : "🧹 Clean POS"}</button>
           </div>
-          <p className="text-xs text-slate-500 mb-3">📍 {SHOP.name}, {SHOP.address} — {paperSize} Bill — 100% Offline • Qist ke liye Qist Page se sale karo</p>
+          <p className="text-xs text-slate-500 mb-3">📍 {SHOP.name}, {SHOP.address} — {paperSize} Bill — 100% Offline • Phone + Accessories dono Cash / Udhar pe bik sakte hain — Qist (kiston) ke liye Qist Page hai</p>
 
           {cleanMode && (
             <div className="bg-white rounded-2xl border overflow-hidden mt-1">
@@ -487,7 +501,7 @@ function SalesPageInner() {
                 <datalist id="udhar-customers">{customers.map((c) => <option key={c.id} value={c.name}>{`${c.phone || ""} - Baqi ${c.total_udhar}`}</option>)}</datalist>
                 <input className="w-full bg-slate-50 border px-3 py-2.5 rounded-xl text-sm outline-none" placeholder="📞 ② Phone" value={udharPhone} onChange={(e) => setUdharPhone(e.target.value)} />
                 <input className="w-full bg-slate-50 border px-3 py-2.5 rounded-xl text-sm outline-none" placeholder="🪪 ③ CNIC (optional)" value={udharCnic} onChange={(e) => setUdharCnic(e.target.value)} />
-                <p className="text-[11px] text-slate-500">Qist pe dena hai to Qist Page se sale karo — yahan sirf Cash / Udhar hai</p>
+                <p className="text-[11px] text-slate-500">Udhar = poora paisa baqi • Kiston me dena hai to Qist Page se sale karo</p>
               </div>
             ) : (<input className="w-full bg-slate-50 border px-3 py-2.5 rounded-xl mb-2 text-sm" value="Walk-in" readOnly />)}
             <div className="flex gap-2 mb-3">
@@ -530,7 +544,7 @@ function SalesPageInner() {
                         <button onClick={(e) => { e.stopPropagation(); printOldBill(s); }} disabled={printing} className="bg-slate-900 text-white px-2 py-1.5 rounded-lg text-[11px] font-bold shrink-0 disabled:opacity-50">🖨️ Print</button>
                       </div>
                     </div>
-                    {expandedSale === s.id && (<div className="divide-y">{s.items.map((it, idx) => { const key = `${s.id}-${it.product_name}`; const rq = returnQty[key] ?? 1; return (<div key={idx} className="px-3 py-2"><div className="flex justify-between items-center"><div><p className="font-bold text-xs">{it.product_name} {imeiLabel(it.imei, it.imei2) ? `(${imeiLabel(it.imei, it.imei2)})` : ""}</p><p className="text-[11px] text-slate-500">Qty {it.qty} x Rs {it.price} = Rs {(it.qty * it.price).toFixed(2)}</p></div><b className="text-xs">Rs {(it.qty * it.price).toFixed(2)}</b></div><div className="flex gap-1.5 mt-2 items-center"><div className="flex items-center border rounded-lg overflow-hidden"><button onClick={() => setReturnQty((m) => ({ ...m, [key]: Math.max(1, rq - 1) }))} className="px-2 py-1 bg-slate-100 font-black text-xs">-</button><span className="px-2 text-xs font-bold">{rq} / {it.qty}</span><button onClick={() => setReturnQty((m) => ({ ...m, [key]: Math.min(it.qty, rq + 1) }))} className="px-2 py-1 bg-slate-100 font-black text-xs">+</button></div><button onClick={() => void handlePartialReturn(s, it, rq)} className="flex-1 bg-blue-50 text-blue-600 py-1.5 rounded-lg text-[11px] font-bold">↩ Return x{rq}</button><button onClick={() => void handlePartialReturn(s, it, it.qty)} className="bg-slate-100 px-2 py-1.5 rounded-lg text-[11px] font-bold">All {it.qty}</button></div></div>); })}</div>)}
+                    {expandedSale === s.id && (<div className="divide-y">{s.items.map((it, idx) => { const key = `${s.id}-${it.product_name}`; const rq = returnQty[key] ?? 1; return (<div key={idx} className="px-3 py-2"><div className="flex justify-between items-center"><div><p className="font-bold text-xs">{it.product_name} {imeiLabel(it.imei, it.imei2) ? `(${imeiLabel(it.imei, it.imei2)})` : ""}</p><p className="text-[11px] text-slate-500">Qty {it.qty} x Rs {it.price} = Rs {(it.qty * it.price).toFixed(2)}</p></div><b className="text-xs">Rs {(it.qty * it.price).toFixed(2)}</b></div><div className="flex gap-1.5 mt-2 items-center"><div className="flex items-center border rounded-lg overflow-hidden"><button onClick={() => setReturnQty((m) => ({ ...m, [key]: Math.max(1, rq - 1) }))} className="px-2 py-1 bg-slate-100 font-black text-xs">-</button><span className="px-2 text-xs font-bold">{rq} / {it.qty}</span><button onClick={() => setReturnQty((m) => ({ ...m, [key]: Math.min(it.qty, rq + 1) }))} className="px-2 py-1 bg-slate-100 font-black text-xs">+</button></div><button onClick={() => handlePartialReturn(s, it, rq)} className="flex-1 bg-blue-50 text-blue-600 py-1.5 rounded-lg text-[11px] font-bold">↩ Return x{rq}</button><button onClick={() => handlePartialReturn(s, it, it.qty)} className="bg-slate-100 px-2 py-1.5 rounded-lg text-[11px] font-bold">All {it.qty}</button></div></div>); })}</div>)}
                     {expandedSale !== s.id && (<div className="px-3 py-2 space-y-0.5">{s.items.map((it, idx) => (<p key={idx} className="text-xs text-slate-600">• {it.product_name} {imeiLabel(it.imei, it.imei2) ? `(${imeiLabel(it.imei, it.imei2)})` : ""} <b>x{it.qty}</b> — Rs {(it.qty * it.price).toFixed(2)}</p>))}</div>)}
                   </div>
                 ))}
@@ -540,6 +554,20 @@ function SalesPageInner() {
           )}
         </div>
       </div>
+
+      {pendingReturn && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 no-print">
+          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
+            <p className="text-4xl text-center">↩️</p>
+            <p className="font-black text-center mt-2 text-lg">{pendingReturn.item.product_name} x{pendingReturn.qty} Return karna hai?</p>
+            <p className="text-slate-500 text-sm text-center mt-1">Stock wapis ayega • Rs {(pendingReturn.item.price * pendingReturn.qty).toFixed(2)} customer ko WAPIS do</p>
+            <div className="flex gap-2 mt-4">
+              <button onClick={() => setPendingReturn(null)} disabled={returning} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
+              <button onClick={() => void doReturn()} disabled={returning} className="flex-1 bg-blue-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{returning ? "⏳ Returning..." : "✅ Haan, Return Karo"}</button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {receipt && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50 no-print">

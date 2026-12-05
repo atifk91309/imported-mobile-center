@@ -4,7 +4,7 @@ import { getDb, processReturn, SHOP, type Sale, type SaleItem } from "@/lib/db";
 
 type SaleWithItems = Sale & { items: SaleItem[]; customerName: string };
 type Period = "today" | "weekly" | "monthly" | "all";
-type TypeFilter = "all" | "cash" | "udhar";
+type TypeFilter = "all" | "cash" | "udhar" | "qist";
 type PaperSize = "80mm" | "58mm";
 
 function imeiLabel(imei?: string, imei2?: string): string {
@@ -19,6 +19,7 @@ function imeiLabel(imei?: string, imei2?: string): string {
 export default function History() {
   const [sales, setSales] = useState<SaleWithItems[]>([]);
   const [udharPending, setUdharPending] = useState(0);
+  const [cashBaqi, setCashBaqi] = useState(0);
   const [period, setPeriod] = useState<Period>("weekly");
   const [filter, setFilter] = useState<TypeFilter>("all");
   const [search, setSearch] = useState("");
@@ -60,6 +61,13 @@ export default function History() {
     })));
     const u = await db.select<{ t: number }[]>("SELECT COALESCE(SUM(total_udhar),0) as t FROM customers");
     setUdharPending(u[0]?.t ?? 0);
+    // ✅ Cash Baqi alag — sirf Cash wali entries se:
+    const cashRow = await db.select<{ t: number }[]>(`
+      SELECT COALESCE(SUM(CASE WHEN type='udhar' THEN amount ELSE 0 END),0)
+           - COALESCE(SUM(CASE WHEN type='paid' THEN amount ELSE 0 END),0) as t
+      FROM khata WHERE reason='cash_udhar'
+    `);
+    setCashBaqi(Math.max(0, cashRow[0]?.t ?? 0));
   }
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); }, []);
@@ -121,7 +129,7 @@ export default function History() {
     const itemsHtml = sale.items.map((c) => `<tr><td style="border:2px solid #000; padding:3px 4px; text-align:left; font-weight:900;">${c.product_name.toUpperCase()}${imeiHtml(c.imei, c.imei2)}</td><td style="border:2px solid #000; padding:3px 4px; text-align:center; font-weight:900;">${Number(c.qty || 0)}</td><td style="border:2px solid #000; padding:3px 4px; text-align:right; font-weight:900;">${fmt(Number(c.price || 0))}</td><td style="border:2px solid #000; padding:3px 4px; text-align:right; font-weight:900;">${fmt(Number(c.price || 0) * Number(c.qty || 0))}</td></tr>`).join("");
     const totalQty = sale.items.reduce((s, c) => s + Number(c.qty || 0), 0);
     const d = new Date(sale.created_at);
-    const html = `<html><head><meta charset="utf-8"><title>Bill #${sale.id} - Reprint</title><style>@page { size: ${pageW} auto; margin: 0; } * { margin:0; padding:0; box-sizing:border-box; } body { font-family: Arial; font-weight:900; width: ${bodyW}; margin: 0 auto; font-size: 13px; color:#000; background:#fff; } h1 { font-size: 20px; text-align:center; } .addr { text-align:center; font-size: 11px; line-height:1.3; margin-top:2px; } table { width:100%; border-collapse:collapse; border:2px solid #000; margin-top:6px; } th, td { border:2px solid #000; padding:3px 4px; font-weight:900; } .thanks { text-align:center; margin-top:10px; }</style></head><body><h1>${SHOP.name.toUpperCase()}</h1><div class="addr">${SHOP.address}<br/>${SHOP.owner}: ${SHOP.phone}</div><p style="margin-top:5px;">Bill #${sale.id} • ${d.toLocaleDateString("en-GB")} ${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</p><p>Customer: ${sale.type === "udhar" ? sale.customerName.toUpperCase() : "CASH"} (REPRINT)</p><table><tr><th style="text-align:left">Item</th><th>Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th></tr>${itemsHtml}</table><table><tr><td>Sub Total</td><td style="text-align:right">${fmt(sale.total)}</td></tr><tr><td><b>Grand Total</b></td><td style="text-align:right"><b>${fmt(sale.total)}</b></td></tr><tr><td>Payment</td><td style="text-align:right">${sale.type === "cash" ? fmt(sale.cash) : "0.00"}</td></tr><tr><td>Change</td><td style="text-align:right">${sale.type === "cash" ? fmt(sale.change_amt) : "0.00"}</td></tr></table><p style="margin-top:5px;">Items: ${totalQty} pcs</p><div class="thanks">THANK YOU<br/>FOR YOUR KIND VISIT.</div></body></html>`;
+    const html = `<html><head><meta charset="utf-8"><title>Bill #${sale.id} - Reprint</title><style>@page { size: ${pageW} auto; margin: 0; } * { margin:0; padding:0; box-sizing:border-box; } body { font-family: Arial; font-weight:900; width: ${bodyW}; margin: 0 auto; font-size: 13px; color:#000; background:#fff; } h1 { font-size: 20px; text-align:center; } .addr { text-align:center; font-size: 11px; line-height:1.3; margin-top:2px; } table { width:100%; border-collapse:collapse; border:2px solid #000; margin-top:6px; } th, td { border:2px solid #000; padding:3px 4px; font-weight:900; } .thanks { text-align:center; margin-top:10px; }</style></head><body><h1>${SHOP.name.toUpperCase()}</h1><div class="addr">${SHOP.address}<br/>${SHOP.owner}: ${SHOP.phone}</div><p style="margin-top:5px;">Bill #${sale.id} • ${d.toLocaleDateString("en-GB")} ${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</p><p>Customer: ${sale.type === "cash" ? "CASH" : sale.customerName.toUpperCase()} (REPRINT)</p><table><tr><th style="text-align:left">Item</th><th>Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th></tr>${itemsHtml}</table><table><tr><td>Sub Total</td><td style="text-align:right">${fmt(sale.total)}</td></tr><tr><td><b>Grand Total</b></td><td style="text-align:right"><b>${fmt(sale.total)}</b></td></tr><tr><td>Payment</td><td style="text-align:right">${sale.type === "udhar" ? "0.00" : fmt(sale.cash)}</td></tr><tr><td>Change</td><td style="text-align:right">${sale.type === "cash" ? fmt(sale.change_amt) : "0.00"}</td></tr></table><p style="margin-top:5px;">Items: ${totalQty} pcs</p><div class="thanks">THANK YOU<br/>FOR YOUR KIND VISIT.</div></body></html>`;
     void openPrintWindow(html, `Bill #${sale.id} - Reprint`);
   }
 
@@ -136,7 +144,10 @@ export default function History() {
         const d = new Date(s.created_at);
         if (!Number.isNaN(d.getTime()) && d < start) return false;
       }
-      if (filter !== "all" && s.type !== filter) return false;
+      // ✅ Qist filter — Qist bhi Udhar me aayegi, aur alag Qist button se bhi:
+      if (filter === "cash" && s.type !== "cash") return false;
+      if (filter === "udhar" && s.type !== "udhar" && s.type !== "qist") return false;
+      if (filter === "qist" && s.type !== "qist") return false;
       if (search.trim()) {
         const q = search.toLowerCase();
         const inItems = s.items.some((i) => i.product_name.toLowerCase().includes(q) || (i.imei || "").toLowerCase().includes(q) || (i.imei2 || "").toLowerCase().includes(q));
@@ -168,8 +179,8 @@ export default function History() {
 
   return (
     <div className="p-6 max-w-5xl mx-auto w-full">
-      <div className="bg-blue-50 border border-blue-100 rounded-xl px-4 py-3 flex items-center gap-2 text-sm font-bold text-blue-800 mb-4">
-        <span>📒</span> Total Udhar Pending (sab customers ka): Rs {udharPending.toLocaleString()}
+      <div className="bg-blue-50 border border-blue-100 rounded-xl px-4 py-3 flex items-center gap-2 text-sm font-bold text-blue-800 mb-4 flex-wrap">
+        <span>📒</span> Total Udhar Pending: Rs {Math.max(0, udharPending - cashBaqi).toLocaleString()} (Khata / Qist) • 💸 Cash Udhar: Rs {cashBaqi.toLocaleString()} • Total: Rs {udharPending.toLocaleString()}
       </div>
 
       <div className="flex justify-between items-start">
@@ -197,10 +208,11 @@ export default function History() {
           <button onClick={() => setPeriod("monthly")} className={pill(period === "monthly")}>Monthly</button>
           <button onClick={() => setPeriod("all")} className={pill(period === "all")}>All</button>
         </div>
-        <div className="flex gap-2 mt-3">
+        <div className="flex gap-2 mt-3 flex-wrap">
           <button onClick={() => setFilter("all")} className={pill(filter === "all")}>All</button>
           <button onClick={() => setFilter("cash")} className={pill(filter === "cash")}>Cash</button>
           <button onClick={() => setFilter("udhar")} className={pill(filter === "udhar")}>Udhar</button>
+          <button onClick={() => setFilter("qist")} className={pill(filter === "qist")}>Qist</button>
         </div>
         <input
           className="w-full bg-slate-50 border px-4 py-3 rounded-xl mt-3 outline-none focus:ring-2 focus:ring-blue-500 text-sm"
@@ -232,7 +244,7 @@ export default function History() {
                           {s.items.length === 0 && <p className="font-bold text-sm">Sale #{s.id}</p>}
                         </div>
                         <p className="text-xs text-slate-500 mt-1">
-                          Rs {s.total.toLocaleString()} • Profit Rs {(s.profit ?? 0).toLocaleString()} • {new Date(s.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} • {s.type === "udhar" ? s.customerName : "Walk-in • Cash"} • {expanded === s.id ? "▲ Hide" : "▼ Return / Details"}
+                          Rs {s.total.toLocaleString()} • Profit Rs {(s.profit ?? 0).toLocaleString()} • {new Date(s.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} • {s.type === "cash" ? "Walk-in • Cash" : `${s.customerName} • ${s.type === "qist" ? "Qist" : "Udhar"}`} • {expanded === s.id ? "▲ Hide" : "▼ Return / Details"}
                         </p>
                       </div>
                       <div className="text-right shrink-0 ml-4 flex flex-col items-end gap-1">

@@ -10,6 +10,7 @@ const LINKS = [
   { href: "/dashboard/sales", label: "POS Sale", icon: "🛒" },
   { href: "/dashboard/products", label: "Products", icon: "📱" },
   { href: "/dashboard/customers", label: "Khata - Lena Hai", icon: "📒" },
+  { href: "/dashboard/cash-udhar", label: "Naya Udhar - Cash Diya", icon: "💵" },
   { href: "/dashboard/qist", label: "Qist / Installment", icon: "📅" },
   { href: "/dashboard/my-debts", label: "Mera Qarz - Dena Hai", icon: "💸" },
   { href: "/dashboard/history", label: "Sales History", icon: "📜" },

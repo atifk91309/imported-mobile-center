@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { getDb, createQistSale, payQist, deleteInstallment, SHOP, WUSOOL_REASONS, wusoolReasonLabel, type Installment, type Product } from "@/lib/db";
+import { getDb, createQistSale, payQist, deleteInstallment, SHOP, wusoolReasonLabel, type Installment, type Product } from "@/lib/db";
 
 function imeiLabel(imei?: string, imei2?: string): string {
   const a = (imei || "").trim();
@@ -21,11 +21,9 @@ export default function QistPage() {
   const [payReason, setPayReason] = useState<Record<number, string>>({});
   const [payDetail, setPayDetail] = useState<Record<number, string>>({});
 
-  // ✅ NAYA — Suggestion ke liye
   const [stockList, setStockList] = useState<Product[]>([]);
   const [showSuggest, setShowSuggest] = useState(false);
 
-  // Form
   const [customerName, setCustomerName] = useState("");
   const [phone, setPhone] = useState("");
   const [cnic, setCnic] = useState("");
@@ -39,6 +37,13 @@ export default function QistPage() {
   const [advance, setAdvance] = useState("");
   const [qistAmount, setQistAmount] = useState("");
   const [totalQists, setTotalQists] = useState("5");
+
+  // ✅ NAYA — Tauri me confirm() kaam nahi karta, is liye 3 apne popup:
+  const [pendingSave, setPendingSave] = useState(false);
+  const [pendingPay, setPendingPay] = useState<{ inst: Installment; amt: number; reason: string; detail: string; label: string } | null>(null);
+  const [paying, setPaying] = useState(false);
+  const [pendingDelete, setPendingDelete] = useState<Installment | null>(null);
+  const [deleting, setDeleting] = useState(false);
 
   async function load() {
     const db = await getDb();
@@ -64,7 +69,8 @@ export default function QistPage() {
   const remainingCalc = Math.max(0, Number(totalPrice || 0) - Number(advance || 0));
   const autoQist = remainingCalc > 0 && totalQists ? Math.ceil(remainingCalc / Number(totalQists || 1)) : 0;
 
-  async function save() {
+  // ✅ NAYA — Qist Sale: pehle popup, YES pe asli save:
+  function save() {
     if (saving) return;
     if (!customerName.trim()) return alert("Customer naam likho");
     if (!phoneModel.trim()) return alert("Mobile model likho — e.g. iPhone 13");
@@ -73,7 +79,11 @@ export default function QistPage() {
     if (imei2.trim() && imei2.trim() === imei.trim()) return alert("⛔ IMEI 1 aur IMEI 2 ek jaisi nahi ho sakti!");
     const qAmt = Number(qistAmount || autoQist);
     if (!qAmt || qAmt <= 0) return alert("Qist Amount likho");
-    if (!confirm(`${customerName} ko ${phoneModel} Qist pe dena hai?\nTotal Rs ${totalPrice} • Advance Rs ${advance || 0} • Baqi Rs ${remainingCalc} • Har Qist Rs ${qAmt} x ${totalQists}${imeiLabel(imei, imei2) ? `\n${imeiLabel(imei, imei2)}` : ""}`)) return;
+    setPendingSave(true);
+  }
+  async function doSave() {
+    if (!pendingSave || saving) return;
+    const qAmt = Number(qistAmount || autoQist);
     setSaving(true);
     try {
       await createQistSale({
@@ -84,6 +94,7 @@ export default function QistPage() {
         qistAmount: qAmt, totalQists: Number(totalQists || 1),
       });
       alert(`✅ Qist Sale ho gayi — ${phoneModel} • Baqi Rs ${remainingCalc}`);
+      setPendingSave(false);
       setCustomerName(""); setPhone(""); setCnic(""); setAddress(""); setGuarantorName(""); setGuarantorPhone("");
       setPhoneModel(""); setImei(""); setImei2(""); setTotalPrice(""); setAdvance(""); setQistAmount(""); setTotalQists("5");
       setShowForm(false);
@@ -92,36 +103,54 @@ export default function QistPage() {
     finally { setSaving(false); }
   }
 
-  async function doPayQist(inst: Installment) {
+  // ✅ NAYA — Qist Wusool: pehle popup, YES pe asli Wusool:
+  function doPayQist(inst: Installment) {
     const amt = Number(payAmt[inst.id] || inst.qist_amount || 0);
     if (!amt || amt <= 0) return alert("Qist amount likho");
     if (amt > inst.remaining) return alert(`Baqi sirf Rs ${inst.remaining} hai`);
     const reason = (payReason[inst.id] || "phone").trim() || "phone";
     const detail = (payDetail[inst.id] || "").trim();
     if (reason === "other" && !detail) return alert("Other me detail likho — e.g. Charger ka paisa");
-    const reasonLabel = wusoolReasonLabel(reason);
-    if (!confirm(`${inst.customer_name} ki Qist Rs ${amt} wusool karni hai?\nReason: ${reasonLabel}${detail ? ` - ${detail}` : ""}\nPhone: ${inst.phone_model}\nBaqi Rs ${inst.remaining - amt} reh jayega.`)) return;
+    setPendingPay({ inst, amt, reason, detail, label: wusoolReasonLabel(reason) });
+  }
+  async function doConfirmPayQist() {
+    if (!pendingPay || paying) return;
+    const { inst, amt, reason, detail, label } = pendingPay;
+    setPaying(true);
     try {
       await payQist(inst.id, amt, reason, detail);
-      alert(`✅ Qist Rs ${amt} wusool ho gayi — ${reasonLabel}`);
+      alert(`✅ Qist Rs ${amt} wusool ho gayi — ${label}`);
+      setPendingPay(null);
       setPayAmt((m) => ({ ...m, [inst.id]: "" }));
       setPayReason((m) => ({ ...m, [inst.id]: "" }));
       setPayDetail((m) => ({ ...m, [inst.id]: "" }));
       void load();
     } catch (e) { alert("Qist fail: " + String(e)); }
+    finally { setPaying(false); }
   }
 
-  async function doDeleteQist(inst: Installment) {
+  // ✅ NAYA — Qist Delete: popup, YES pe delete:
+  function doDeleteQist(inst: Installment) {
     if (inst.remaining > 0) return alert(`Baqi Rs ${inst.remaining} hai — pehle poora Wusool karo, phir Delete hoga`);
-    if (!confirm(`${inst.customer_name} ki Qist entry DELETE karni hai?\nYe wapas nahi aayegi.`)) return;
+    setPendingDelete(inst);
+  }
+  async function doConfirmDeleteQist() {
+    if (!pendingDelete || deleting) return;
+    setDeleting(true);
     try {
-      await deleteInstallment(inst.id);
+      await deleteInstallment(pendingDelete.id);
       alert("✅ Qist entry delete ho gayi");
+      setPendingDelete(null);
       void load();
     } catch (e) { alert("Delete fail: " + String(e)); }
+    finally { setDeleting(false); }
   }
 
-  const today = new Date().toISOString().slice(0, 10);
+  const today = (() => {
+  const d = new Date();
+  const p = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+    })();
   const q = search.trim().toLowerCase();
   const filtered = list.filter((i) => {
     if (filter === "active" && i.status !== "active") return false;
@@ -204,7 +233,7 @@ export default function QistPage() {
             <span>Har Qist: Rs {(Number(qistAmount || autoQist) || 0).toLocaleString()} x {totalQists}</span>
             <span>Pehli Qist: Agle Mahine</span>
           </div>
-          <button onClick={() => void save()} disabled={saving} className="w-full bg-slate-900 text-white py-3 rounded-xl font-bold disabled:opacity-50">{saving ? "⏳ Saving..." : "✅ Qist Sale Save Karo"}</button>
+          <button onClick={() => save()} disabled={saving} className="w-full bg-slate-900 text-white py-3 rounded-xl font-bold disabled:opacity-50">{saving ? "⏳ Saving..." : "✅ Qist Sale Save Karo"}</button>
         </div>
       )}
 
@@ -243,27 +272,19 @@ export default function QistPage() {
                 <div className="space-y-2 mt-3">
                   <div className="flex gap-2">
                     <input type="number" className="flex-1 bg-slate-50 border px-3 py-2.5 rounded-xl text-sm outline-none" placeholder={`Qist Amount — ${i.qist_amount}`} value={payAmt[i.id] || ""} onChange={(e) => setPayAmt((m) => ({ ...m, [i.id]: e.target.value }))} />
-                    <button onClick={() => void doPayQist(i)} className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm">💰 Qist Wusool</button>
+                    <button onClick={() => doPayQist(i)} className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm">💰 Qist Wusool</button>
                   </div>
                   <select
                     value={reasonVal}
                     onChange={(e) => setPayReason((m) => ({ ...m, [i.id]: e.target.value }))}
                     className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm font-bold outline-none"
                   >
-                    {WUSOOL_REASONS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+                    <option value="phone">📱 Phone - Qist / Udhar</option>
                   </select>
-                  {(reasonVal === "other" || reasonVal === "accessories") && (
-                    <input
-                      value={payDetail[i.id] || ""}
-                      onChange={(e) => setPayDetail((m) => ({ ...m, [i.id]: e.target.value }))}
-                      placeholder={reasonVal === "accessories" ? "🎧 Kya tha? e.g. Charger, Cover" : "📝 Detail likho — e.g. Charger ka paisa"}
-                      className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none"
-                    />
-                  )}
                 </div>
               )}
               {i.remaining === 0 && (
-                <button onClick={() => void doDeleteQist(i)} className="w-full mt-2 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 py-2 rounded-xl font-bold text-sm">🗑️ Delete Entry</button>
+                <button onClick={() => doDeleteQist(i)} className="w-full mt-2 bg-red-50 hover:bg-red-100 text-red-600 border border-red-200 py-2 rounded-xl font-bold text-sm">🗑️ Delete Entry</button>
               )}
             </div>
           );
@@ -276,6 +297,51 @@ export default function QistPage() {
           </div>
         )}
       </div>
+
+      {/* ✅ NAYA — Qist Sale Confirm Popup */}
+      {pendingSave && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
+            <p className="text-4xl text-center">📅</p>
+            <p className="font-black text-center mt-2 text-lg">{customerName} ko {phoneModel} Qist pe dena hai?</p>
+            <p className="text-slate-500 text-sm text-center mt-1">Total Rs {totalPrice} • Advance Rs {advance || 0} • Baqi Rs {remainingCalc} • Har Qist Rs {Number(qistAmount || autoQist)} x {totalQists}{imeiLabel(imei, imei2) ? <><br />{imeiLabel(imei, imei2)}</> : null}</p>
+            <div className="flex gap-2 mt-4">
+              <button onClick={() => setPendingSave(false)} disabled={saving} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
+              <button onClick={() => void doSave()} disabled={saving} className="flex-1 bg-slate-900 text-white py-3 rounded-xl font-bold disabled:opacity-50">{saving ? "⏳ Saving..." : "✅ Haan, Qist Sale Karo"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ✅ NAYA — Qist Wusool Confirm Popup */}
+      {pendingPay && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
+            <p className="text-4xl text-center">💰</p>
+            <p className="font-black text-center mt-2 text-lg">{pendingPay.inst.customer_name} ki Qist Rs {pendingPay.amt} wusool karni hai?</p>
+            <p className="text-slate-500 text-sm text-center mt-1">Reason: {pendingPay.label}{pendingPay.detail ? ` - ${pendingPay.detail}` : ""}<br />Phone: {pendingPay.inst.phone_model}<br />Baqi Rs {pendingPay.inst.remaining - pendingPay.amt} reh jayega</p>
+            <div className="flex gap-2 mt-4">
+              <button onClick={() => setPendingPay(null)} disabled={paying} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
+              <button onClick={() => void doConfirmPayQist()} disabled={paying} className="flex-1 bg-emerald-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{paying ? "⏳ Saving..." : "✅ Haan, Wusool Karo"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ✅ NAYA — Qist Delete Confirm Popup */}
+      {pendingDelete && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
+            <p className="text-4xl text-center">⚠️</p>
+            <p className="font-black text-center mt-2 text-lg">{pendingDelete.customer_name} ki Qist entry DELETE karni hai?</p>
+            <p className="text-slate-500 text-sm text-center mt-1">Ye wapas nahi aayegi. Baqi Rs {pendingDelete.remaining} hai.</p>
+            <div className="flex gap-2 mt-4">
+              <button onClick={() => setPendingDelete(null)} disabled={deleting} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
+              <button onClick={() => void doConfirmDeleteQist()} disabled={deleting} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{deleting ? "⏳ Deleting..." : "🗑️ Haan, Delete Karo"}</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

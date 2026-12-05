@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { getDb, addKhataPayment, deleteCustomerKhata, addOldUdhar, SHOP, WUSOOL_REASONS, wusoolReasonLabel, type Customer, type KhataEntry } from "@/lib/db";
+import { getDb, addKhataPayment, deleteCustomerKhata, addOldUdhar, deleteKhataEntry, updateKhataEntry, SHOP, WUSOOL_REASONS, wusoolReasonLabel, type Customer, type KhataEntry } from "@/lib/db";
 
 type SaleRow = { id: number; total: number; customer_id: number | null; type: string; created_at: string };
 type ItemRow = { sale_id: number; product_name: string; qty: number; price: number; unit_label?: string; unit_factor?: number; imei?: string; imei2?: string };
@@ -23,6 +23,22 @@ function imeiLabel(imei?: string, imei2?: string): string {
   return "";
 }
 
+// ✅ CHECKED + FIXED — Time 12-hour me: 09:13:47 PM (24-hour nahi: 21:13:47)
+function fmtDT(d: string): string {
+  const dt = new Date(d);
+  if (isNaN(dt.getTime())) return d;
+  return dt.toLocaleString("en-GB", {
+    day: "2-digit", month: "2-digit", year: "numeric",
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+    hour12: true,
+  });
+}
+
+function isLockedEntry(note?: string): boolean {
+  const n = (note || "").trim();
+  return n.startsWith("Qist Sale") || n.startsWith("Qist ") || n.startsWith("Advance") || n.startsWith("Return");
+}
+
 export default function CustomersPage() {
   const [list, setList] = useState<CustomerFull[]>([]);
   const [pay, setPay] = useState<Record<number, string>>({});
@@ -33,7 +49,6 @@ export default function CustomersPage() {
   const [printing, setPrinting] = useState(false);
   const [paying, setPaying] = useState<number | null>(null);
 
-  // ✅ Purana Udhar form + CNIC / Guarantor
   const [showOld, setShowOld] = useState(false);
   const [oldName, setOldName] = useState("");
   const [oldPhone, setOldPhone] = useState("");
@@ -43,7 +58,20 @@ export default function CustomersPage() {
   const [oldGuarantorPhone, setOldGuarantorPhone] = useState("");
   const [oldAmount, setOldAmount] = useState("");
   const [oldNote, setOldNote] = useState("");
+  const [oldDate, setOldDate] = useState("");
   const [savingOld, setSavingOld] = useState(false);
+
+  const [editingId, setEditingId] = useState<number | null>(null);
+  const [editAmount, setEditAmount] = useState("");
+  const [editNote, setEditNote] = useState("");
+  const [savingEdit, setSavingEdit] = useState(false);
+
+  const [pendingOld, setPendingOld] = useState(false);
+  const [pendingDeleteEntry, setPendingDeleteEntry] = useState<{ id: number; amount: number; note?: string } | null>(null);
+  const [deletingEntry, setDeletingEntry] = useState(false);
+  const [pendingPayment, setPendingPayment] = useState<{ id: number; amount: number; current: number; reason: string; detail: string; label: string } | null>(null);
+  const [pendingDeleteCustomer, setPendingDeleteCustomer] = useState<{ id: number; name: string } | null>(null);
+  const [deletingCustomer, setDeletingCustomer] = useState(false);
 
   async function load() {
     const db = await getDb();
@@ -60,7 +88,6 @@ export default function CustomersPage() {
       items.push(...rows);
     }
     const khata = await db.select<KhataEntry[]>("SELECT * FROM khata ORDER BY id DESC");
-
     const itemsBySale = new Map<number, ItemRow[]>();
     for (const it of items) {
       const arr = itemsBySale.get(it.sale_id) ?? [];
@@ -80,82 +107,115 @@ export default function CustomersPage() {
       arr.push(k);
       khataByCust.set(k.customer_id, arr);
     }
-
-    const full: CustomerFull[] = custs.map((c) => {
-      const mySales = salesByCust.get(c.id) ?? [];
-      const myKhata = khataByCust.get(c.id) ?? [];
-      const totalBill = myKhata.filter((k) => k.type === "udhar").reduce((a, k) => a + k.amount, 0);
-      const myWusool = myKhata.filter((k) => (k.type === "paid" || k.type === "wusool") && !k.note?.startsWith("Return"));
-      const udharEntries = myKhata.filter((k) => k.type === "udhar");
-      const myReturns = myKhata.filter((k) => k.note?.startsWith("Return"));
-      const totalPaid = myWusool.reduce((a, k) => a + k.amount, 0);
-      return { ...c, sales: mySales, wusool: myWusool, returns: myReturns, udharEntries, totalBill, totalPaid };
-    });
+    const full: CustomerFull[] = custs
+      .map((c) => {
+        const mySales = salesByCust.get(c.id) ?? [];
+        const myKhata = (khataByCust.get(c.id) ?? []).filter((k) => k.reason !== "cash_udhar");
+        const totalBill = myKhata.filter((k) => k.type === "udhar").reduce((a, k) => a + k.amount, 0);
+        const myWusool = myKhata.filter((k) => (k.type === "paid" || k.type === "wusool") && !k.note?.startsWith("Return"));
+        const udharEntries = myKhata.filter((k) => k.type === "udhar");
+        const myReturns = myKhata.filter((k) => k.note?.startsWith("Return"));
+        const totalPaid = myWusool.reduce((a, k) => a + k.amount, 0);
+        const allPaid = myKhata.filter((k) => k.type === "paid" || k.type === "wusool").reduce((a, k) => a + k.amount, 0);
+        const khataUdhar = Math.max(0, totalBill - allPaid);
+        return { ...c, total_udhar: khataUdhar, sales: mySales, wusool: myWusool, returns: myReturns, udharEntries, totalBill, totalPaid };
+      })
+      .filter((c) => c.sales.length > 0 || c.udharEntries.length > 0 || c.wusool.length > 0 || c.returns.length > 0);
     setList(full);
   }
 // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); }, []);
 
-  async function addOldKhata() {
+  function addOldKhata() {
     if (savingOld) return;
     if (!oldName.trim()) return alert("Naam likho");
     if (!oldAmount || Number(oldAmount) <= 0) return alert("Udhar ki rakam likho");
-    if (!confirm(`${oldName} ka Rs ${oldAmount} purana udhar add karna hai?`)) return;
+    setPendingOld(true);
+  }
+  async function doAddOldKhata() {
+    if (!pendingOld || savingOld) return;
     setSavingOld(true);
     try {
-      // CNIC / Address / Guarantor note me save ho jayega — db.ts me customer ke columns me bhi jayega jab Qist banegi
       const extra = [oldCnic ? `CNIC: ${oldCnic}` : "", oldAddress ? `Address: ${oldAddress}` : "", oldGuarantor ? `Guarantor: ${oldGuarantor} (${oldGuarantorPhone})` : "", oldNote].filter(Boolean).join(" | ");
-      await addOldUdhar(oldName, oldPhone, Number(oldAmount), extra || "Purana Udhar - Diary se", {
-  cnic: oldCnic, address: oldAddress, guarantor_name: oldGuarantor, guarantor_phone: oldGuarantorPhone,
-});
+      await addOldUdhar(oldName, oldPhone, Number(oldAmount), extra || "Purana Udhar - Diary se", { cnic: oldCnic, address: oldAddress, guarantor_name: oldGuarantor, guarantor_phone: oldGuarantorPhone }, oldDate);
       alert(`✅ ${oldName} ka Rs ${oldAmount} purana udhar add ho gaya`);
-      setOldName(""); setOldPhone(""); setOldCnic(""); setOldAddress(""); setOldGuarantor(""); setOldGuarantorPhone(""); setOldAmount(""); setOldNote(""); setShowOld(false);
+      setPendingOld(false);
+      setOldName(""); setOldPhone(""); setOldCnic(""); setOldAddress(""); setOldGuarantor(""); setOldGuarantorPhone(""); setOldAmount(""); setOldNote(""); setOldDate(""); setShowOld(false);
       void load();
     } catch (e) { alert("Fail: " + String(e)); }
     finally { setSavingOld(false); }
   }
 
-  async function addPayment(id: number, amount: number, current: number) {
+  function handleDeleteEntry(id: number, amount: number, note?: string) {
+    if (isLockedEntry(note)) return alert("🔒 Ye Qist / Advance / Return ki entry hai — is ko Khata se Edit / Delete nahi kar sakte.");
+    setPendingDeleteEntry({ id, amount, note });
+  }
+  async function doDeleteEntry() {
+    if (!pendingDeleteEntry || deletingEntry) return;
+    setDeletingEntry(true);
+    try { await deleteKhataEntry(pendingDeleteEntry.id); setPendingDeleteEntry(null); alert("✅ Entry delete ho gayi"); void load(); }
+    catch (e) { alert("Fail: " + String(e)); }
+    finally { setDeletingEntry(false); }
+  }
+
+  async function handleSaveEdit(id: number) {
+    if (savingEdit) return;
+    if (!editAmount || Number(editAmount) <= 0) return alert("Sahi amount likho");
+    setSavingEdit(true);
+    try { await updateKhataEntry(id, Number(editAmount), editNote); setEditingId(null); alert("✅ Edit ho gaya — Baqi auto theek ho gaya"); void load(); }
+    catch (e) { alert("Fail: " + String(e)); }
+    finally { setSavingEdit(false); }
+  }
+
+  function startEdit(entry: KhataEntry) {
+    setEditingId(entry.id);
+    setEditAmount(String(entry.amount));
+    setEditNote(entry.note || "");
+  }
+
+  function addPayment(id: number, amount: number, current: number) {
     if (paying !== null) return;
     if (!amount || amount <= 0) return alert("Wusool amount likho");
     if (amount > current) return alert(`Payment more than Udhar! Baqi Rs ${current} hai`);
     const reason = (payReason[id] || "").trim();
     if (!reason) return alert("⚠️ Reason select karo — Ye paisa Phone ka hai ya Accessories ka?");
+    if (reason === "cash_udhar") return alert("💸 Cash Udhar ka Wusool Cash Udhar wale page se karo — yahan se nahi.");
     const detail = (payDetail[id] || "").trim();
     if (reason === "other" && !detail) return alert("Other me detail likho — e.g. Charger ka paisa");
-    const reasonLabel = wusoolReasonLabel(reason);
-    if (!confirm(`Rs ${amount} Wusool karna hai?\nReason: ${reasonLabel}${detail ? ` - ${detail}` : ""}\nBaqi Rs ${current - amount} reh jayega.`)) return;
+    setPendingPayment({ id, amount, current, reason, detail, label: wusoolReasonLabel(reason) });
+  }
+  async function doAddPayment() {
+    if (!pendingPayment || paying !== null) return;
+    const { id, amount, reason, detail, label } = pendingPayment;
     setPaying(id);
     try {
       const remaining = await addKhataPayment(id, amount, reason, detail);
+      setPendingPayment(null);
       setPay((prev) => ({ ...prev, [id]: "" }));
       setPayReason((prev) => ({ ...prev, [id]: "" }));
       setPayDetail((prev) => ({ ...prev, [id]: "" }));
-      alert(`✅ Rs ${amount} Wusool ho gaya — ${reasonLabel} — Baqi Rs ${remaining}`);
+      alert(`✅ Rs ${amount} Wusool ho gaya — ${label} — Baqi Rs ${remaining}`);
       void load();
-    } catch (e) {
-      alert("Wusool fail: " + String(e));
-    } finally { setPaying(null); }
+    } catch (e) { alert("Wusool fail: " + String(e)); }
+    finally { setPaying(null); }
   }
 
-  async function handleDeleteCustomer(id: number, name: string) {
-    if (!confirm(`⚠️ ${name} ka Khata DELETE karna hai?\n\nIs se Customer + Uska Khata History delete ho jayega.\nSales History (Bills) delete NAHI hogi.\n\nPakka Delete karna hai?`)) return;
-    if (!confirm(`Last Confirm: ${name} ko hamesha ke liye delete kar dun?`)) return;
-    try {
-      await deleteCustomerKhata(id);
-      alert(`✅ ${name} ka Khata delete ho gaya`);
-      void load();
-    } catch (err) {
-      alert("Delete failed: " + String(err));
-    }
+  function handleDeleteCustomer(id: number, name: string) {
+    setPendingDeleteCustomer({ id, name });
+  }
+  async function doDeleteCustomer() {
+    if (!pendingDeleteCustomer || deletingCustomer) return;
+    setDeletingCustomer(true);
+    try { await deleteCustomerKhata(pendingDeleteCustomer.id); alert(`✅ ${pendingDeleteCustomer.name} ka Khata delete ho gaya`); setPendingDeleteCustomer(null); void load(); }
+    catch (err) { alert("Delete failed: " + String(err)); }
+    finally { setDeletingCustomer(false); }
   }
 
   async function printCustomer(c: CustomerFull) {
     if (printing) return;
     setPrinting(true);
     const imeiPrint = (imei?: string, imei2?: string) => {
-      const a = (imei || "").trim();
-      const b = (imei2 || "").trim();
+      const a = (imei || "").trim(); const b = (imei2 || "").trim();
       if (a && b) return ` (IMEI 1: ${a} / IMEI 2: ${b})`;
       if (a) return ` (IMEI 1: ${a})`;
       if (b) return ` (IMEI 2: ${b})`;
@@ -175,17 +235,10 @@ export default function CustomersPage() {
       const old = document.getElementById("print-frame");
       if (old) old.remove();
       const iframe = document.createElement("iframe");
-      iframe.id = "print-frame";
-      iframe.title = `Khata #${c.id}`;
+      iframe.id = "print-frame"; iframe.title = `Khata #${c.id}`;
       iframe.style.cssText = "position:fixed;right:0;bottom:0;width:0;height:0;border:0;visibility:hidden;";
-      iframe.srcdoc = html;
-      document.body.appendChild(iframe);
-      iframe.onload = () => {
-        setTimeout(() => {
-          try { iframe.contentWindow?.focus(); iframe.contentWindow?.print(); } catch { /* ignore */ }
-          setTimeout(() => { iframe.remove(); resolve(); }, 1500);
-        }, 400);
-      };
+      iframe.srcdoc = html; document.body.appendChild(iframe);
+      iframe.onload = () => { setTimeout(() => { try { iframe.contentWindow?.focus(); iframe.contentWindow?.print(); } catch {} setTimeout(() => { iframe.remove(); resolve(); }, 1500); }, 400); };
       setTimeout(() => { if (document.getElementById("print-frame")) { iframe.remove(); resolve(); } }, 5000);
     });
     setPrinting(false);
@@ -194,61 +247,31 @@ export default function CustomersPage() {
   const totalUdhar = list.reduce((s, c) => s + c.total_udhar, 0);
   const pendingCount = list.filter((c) => c.total_udhar > 0).length;
   const paidCount = list.filter((c) => c.total_udhar <= 0 && c.totalBill > 0).length;
-
   const q = search.trim().toLowerCase();
-  const filtered = !q
-    ? list
-    : list.filter((c) => c.name.toLowerCase().includes(q) || (c.phone || "").includes(q) || (c.cnic || "").includes(q) || String(c.id).includes(q) || c.sales.some((s) => s.items.some((it) => (it.imei || "").toLowerCase().includes(q) || (it.imei2 || "").toLowerCase().includes(q) || it.product_name.toLowerCase().includes(q))));
+  const filtered = !q ? list : list.filter((c) => c.name.toLowerCase().includes(q) || (c.phone || "").includes(q) || (c.cnic || "").includes(q) || String(c.id).includes(q) || c.sales.some((s) => s.items.some((it) => (it.imei || "").toLowerCase().includes(q) || (it.imei2 || "").toLowerCase().includes(q) || it.product_name.toLowerCase().includes(q))));
 
   return (
     <div className="p-6 max-w-4xl mx-auto w-full">
       <div className="bg-white rounded-2xl border px-5 py-4 flex justify-between items-center">
-        <div>
-          <h1 className="font-black flex items-center gap-2">📒 {SHOP.name} - Khata - Lena Hai</h1>
-          <p className="text-xs text-slate-500 mt-0.5">{pendingCount} pending • {paidCount} paid • Total {list.length}</p>
-        </div>
+        <div><h1 className="font-black flex items-center gap-2">📒 {SHOP.name} - Khata - Lena Hai</h1><p className="text-xs text-slate-500 mt-0.5">{pendingCount} pending • {paidCount} paid • Total {list.length}</p></div>
         <span className="font-black text-blue-500">Rs {totalUdhar.toLocaleString()}</span>
       </div>
-
-      <input
-        className="w-full bg-white border px-4 py-3 rounded-xl mt-3 outline-none focus:ring-2 focus:ring-blue-500 text-sm"
-        placeholder="🔍 Search customer / CNIC / phone / IMEI 1 / IMEI 2 / mobile..."
-        value={search}
-        onChange={(e) => setSearch(e.target.value)}
-      />
-
-      <button onClick={() => setShowOld(!showOld)} className="w-full bg-amber-500 hover:bg-amber-600 text-white py-3 rounded-xl font-black mt-3 text-sm">
-        {showOld ? "✕ Band Karo" : "➕ Purana Udhar Add Karo — Diary / Copy wala"}
-      </button>
-
+      <input className="w-full bg-white border px-4 py-3 rounded-xl mt-3 outline-none focus:ring-2 focus:ring-blue-500 text-sm" placeholder="🔍 Search customer / CNIC / phone / IMEI 1 / IMEI 2 / mobile..." value={search} onChange={(e) => setSearch(e.target.value)} />
+      <button onClick={() => setShowOld(!showOld)} className="w-full bg-amber-500 hover:bg-amber-600 text-white py-3 rounded-xl font-black mt-3 text-sm">{showOld ? "✕ Band Karo" : "➕ Purana Udhar Add Karo — Diary / Copy wala"}</button>
       {showOld && (
         <div className="bg-amber-50 border border-amber-200 p-3 rounded-xl mt-2 space-y-2">
           <input value={oldName} onChange={(e) => setOldName(e.target.value)} placeholder="👤 Naam — e.g. Ali Shewa" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" />
           <input value={oldPhone} onChange={(e) => setOldPhone(e.target.value)} placeholder="📞 Phone — e.g. 03028338389" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" />
           <input value={oldCnic} onChange={(e) => setOldCnic(e.target.value)} placeholder="🪪 CNIC — e.g. 16202-1234567-1" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" />
           <input value={oldAddress} onChange={(e) => setOldAddress(e.target.value)} placeholder="🏠 Address — Gaon / Mohalla" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" />
-          <div className="grid grid-cols-2 gap-2">
-            <input value={oldGuarantor} onChange={(e) => setOldGuarantor(e.target.value)} placeholder="👤 Guarantor Naam" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" />
-            <input value={oldGuarantorPhone} onChange={(e) => setOldGuarantorPhone(e.target.value)} placeholder="📞 Guarantor Phone" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" />
-          </div>
-
-          {oldName.trim() && list.filter(c => c.name.toLowerCase().includes(oldName.trim().toLowerCase())).slice(0, 3).map(c => (
-            <p key={c.id} className="text-xs bg-yellow-100 px-2 py-1.5 rounded font-bold">
-              ⚠️ Ye pehle se hai: {c.name} — {c.phone || "No Phone"} — Baqi Rs {c.total_udhar.toLocaleString()} — Isi me jayega, naya nahi banega
-            </p>
-          ))}
-          {oldPhone.trim().length >= 9 && list.filter(c => (c.phone || "").replace(/[\s-]/g, "").endsWith(oldPhone.trim().replace(/[\s-]/g, "").slice(-9))).slice(0, 3).map(c => (
-            <p key={c.id} className="text-xs bg-yellow-100 px-2 py-1.5 rounded font-bold">
-              📞 Is number pe pehle se hai: {c.name} — Baqi Rs {c.total_udhar.toLocaleString()}
-            </p>
-          ))}
-
+          <div className="grid grid-cols-2 gap-2"><input value={oldGuarantor} onChange={(e) => setOldGuarantor(e.target.value)} placeholder="👤 Guarantor Naam" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" /><input value={oldGuarantorPhone} onChange={(e) => setOldGuarantorPhone(e.target.value)} placeholder="📞 Guarantor Phone" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" /></div>
+          {oldName.trim() && list.filter(c => c.name.toLowerCase().includes(oldName.trim().toLowerCase())).slice(0, 3).map(c => (<p key={c.id} className="text-xs bg-yellow-100 px-2 py-1.5 rounded font-bold">⚠️ Ye pehle se hai: {c.name} — {c.phone || "No Phone"} — Baqi Rs {c.total_udhar.toLocaleString()} — Isi me jayega, naya nahi banega</p>))}
+          {oldPhone.trim().length >= 9 && list.filter(c => (c.phone || "").replace(/[\s-]/g, "").endsWith(oldPhone.trim().replace(/[\s-]/g, "").slice(-9))).slice(0, 3).map(c => (<p key={c.id} className="text-xs bg-yellow-100 px-2 py-1.5 rounded font-bold">📞 Is number pe pehle se hai: {c.name} — Baqi Rs {c.total_udhar.toLocaleString()}</p>))}
+          <label className="block text-xs font-bold text-slate-600">📅 Udhar kab ka hai? — Date select karo</label>
+          <input type="date" value={oldDate} onChange={(e) => setOldDate(e.target.value)} className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm font-bold" />
           <input type="number" value={oldAmount} onChange={(e) => setOldAmount(e.target.value)} placeholder="💰 Kitna Udhar hai? e.g. 5000" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm font-black" />
           <input value={oldNote} onChange={(e) => setOldNote(e.target.value)} placeholder="📝 Note — e.g. Purana khata, diary se" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" />
-          <button onClick={() => void addOldKhata()} disabled={savingOld} className="w-full bg-slate-900 text-white py-3 rounded-lg font-black text-sm disabled:opacity-50">
-            {savingOld ? "⏳ Saving..." : "✅ Save Purana Udhar"}
-          </button>
-          <p className="text-[11px] text-slate-500">Phone same hoga to purane khate me hi add hoga — naya khata nahi banega. Naya khata POS Sale → Udhar se bhi ban jayega.</p>
+          <button onClick={() => addOldKhata()} disabled={savingOld} className="w-full bg-slate-900 text-white py-3 rounded-lg font-black text-sm disabled:opacity-50">{savingOld ? "⏳ Saving..." : "✅ Save Purana Udhar"}</button>
         </div>
       )}
 
@@ -256,30 +279,9 @@ export default function CustomersPage() {
         {filtered.map((c) => (
           <div key={c.id} className="bg-white rounded-2xl border overflow-hidden">
             <div onClick={() => setExpanded(expanded === c.id ? null : c.id)} className="w-full px-5 py-4 flex justify-between items-start text-left cursor-pointer hover:bg-slate-50">
-              <div>
-                <p className="font-black text-sm">{c.name} <span className="text-slate-400 font-bold text-xs">#{c.id}</span></p>
-                <p className="text-[11px] text-slate-500 mt-0.5">{c.phone || "No Phone"}{c.cnic ? ` • CNIC ${c.cnic}` : ""} • {c.sales.length} Bills</p>
-                {c.address && <p className="text-[11px] text-slate-500">🏠 {c.address}</p>}
-                {c.guarantor_name && <p className="text-[11px] text-amber-600 font-bold">Guarantor: {c.guarantor_name} {c.guarantor_phone || ""}</p>}
-                <p className="text-xs mt-1"><span className="text-blue-500 font-bold">Rs {c.total_udhar.toLocaleString()}</span> <span className="text-slate-500">Bill Rs {c.totalBill.toLocaleString()} Paid Rs {c.totalPaid.toLocaleString()}{c.returns.length > 0 ? ` Return Rs ${c.returns.reduce((a, k) => a + k.amount, 0).toLocaleString()}` : ""}</span></p>
-              </div>
-              <div className="flex gap-2 items-center shrink-0" onClick={(e) => e.stopPropagation()}>
-                {c.total_udhar <= 0 ? (
-                  <>
-                    <span className="px-4 py-2 rounded-full text-xs font-bold bg-emerald-100 text-emerald-700">✅ Clear</span>
-                    <button
-                      onClick={() => void handleDeleteCustomer(c.id, c.name)}
-                      className="bg-blue-50 text-blue-600 border border-blue-200 px-3 py-2 rounded-full text-xs font-bold hover:bg-blue-600 hover:text-white transition"
-                    >
-                      🗑️ Delete
-                    </button>
-                  </>
-                ) : (
-                  <span className="px-4 py-2 rounded-full text-xs font-bold bg-blue-600 text-white">Wusool</span>
-                )}
-              </div>
+              <div><p className="font-black text-sm">{c.name} <span className="text-slate-400 font-bold text-xs">#{c.id}</span></p><p className="text-[11px] text-slate-500 mt-0.5">{c.phone || "No Phone"}{c.cnic ? ` • CNIC ${c.cnic}` : ""} • {c.sales.length} Bills</p>{c.address && <p className="text-[11px] text-slate-500">🏠 {c.address}</p>}{c.guarantor_name && <p className="text-[11px] text-amber-600 font-bold">Guarantor: {c.guarantor_name} {c.guarantor_phone || ""}</p>}<p className="text-xs mt-1"><span className="text-blue-500 font-bold">Rs {c.total_udhar.toLocaleString()}</span> <span className="text-slate-500">Bill Rs {c.totalBill.toLocaleString()} Paid Rs {c.totalPaid.toLocaleString()}{c.returns.length > 0 ? ` Return Rs ${c.returns.reduce((a, k) => a + k.amount, 0).toLocaleString()}` : ""}</span></p></div>
+              <div className="flex gap-2 items-center shrink-0" onClick={(e) => e.stopPropagation()}>{c.total_udhar <= 0 ? (<><span className="px-4 py-2 rounded-full text-xs font-bold bg-emerald-100 text-emerald-700">✅ Clear</span><button onClick={() => handleDeleteCustomer(c.id, c.name)} className="bg-blue-50 text-blue-600 border border-blue-200 px-3 py-2 rounded-full text-xs font-bold hover:bg-blue-600 hover:text-white transition">🗑️ Delete</button></>) : (<span className="px-4 py-2 rounded-full text-xs font-bold bg-blue-600 text-white">Wusool</span>)}</div>
             </div>
-
             {expanded === c.id && (
               <div className="px-5 pb-4 border-t pt-3">
                 {c.udharEntries.length > 0 && (
@@ -288,11 +290,8 @@ export default function CustomersPage() {
                     <div className="space-y-1 mt-2">
                       {c.udharEntries.map((u) => (
                         <div key={u.id} className="flex justify-between text-sm bg-amber-50 rounded-lg px-3 py-2">
-                          <span className="text-amber-800 font-bold">
-                            Rs {u.amount.toLocaleString()} • {wusoolReasonLabel(u.reason)}
-                            {u.note ? <span className="block text-[11px] font-bold text-slate-600">📝 {u.note}</span> : null}
-                          </span>
-                          <span className="text-xs text-slate-500">{new Date(u.created_at).toLocaleString("en-GB")}</span>
+                          <span className="text-amber-800 font-bold">Rs {u.amount.toLocaleString()} • {wusoolReasonLabel(u.reason)}{u.note ? <span className="block text-[11px] font-bold text-slate-600">📝 {u.note}</span> : null}</span>
+                          <span className="text-xs text-slate-500 shrink-0 ml-2">{fmtDT(u.created_at)}</span>
                         </div>
                       ))}
                     </div>
@@ -301,99 +300,98 @@ export default function CustomersPage() {
                 <p className="font-black text-sm">🛒 Items Bought ({c.sales.reduce((a, s) => a + s.items.length, 0)})</p>
                 <div className="space-y-2 mt-2">
                   {c.sales.flatMap((s) => s.items).map((it, idx) => (
-                    <div key={idx} className="flex justify-between items-center bg-slate-50 rounded-xl px-3 py-2">
-                      <div><p className="font-bold text-sm">{it.product_name} {imeiLabel(it.imei, it.imei2) ? <span className="text-[10px] bg-yellow-100 px-1.5 py-0.5 rounded font-bold">{imeiLabel(it.imei, it.imei2)}</span> : null}</p><p className="text-[11px] text-slate-500">Qty {Number(it.qty)} pcs • Rs {it.price} • Bill #{it.sale_id}</p></div>
-                      <b className="text-sm">Rs {(it.price * it.qty).toFixed(2)}</b>
-                    </div>
+                    <div key={idx} className="flex justify-between items-center bg-slate-50 rounded-xl px-3 py-2"><div><p className="font-bold text-sm">{it.product_name} {imeiLabel(it.imei, it.imei2) ? <span className="text-[10px] bg-yellow-100 px-1.5 py-0.5 rounded font-bold">{imeiLabel(it.imei, it.imei2)}</span> : null}</p><p className="text-[11px] text-slate-500">Qty {Number(it.qty)} pcs • Rs {it.price} • Bill #{it.sale_id}</p></div><b className="text-sm">Rs {(it.price * it.qty).toFixed(2)}</b></div>
                   ))}
                   {c.sales.length === 0 && <p className="text-slate-400 text-sm">Koi sale record nahi — Opening / Purana Udhar tha</p>}
                 </div>
-
                 <div className="mt-4">
                   <p className="font-bold text-sm">Wusool History - {c.name}</p>
                   <div className="space-y-1 mt-2">
                     {c.wusool.map((w) => {
                       const noteText = (w.note || "").replace("Payment Received - ", "").replace("Payment Received", "").trim();
                       return (
-                        <div key={w.id} className="flex justify-between text-sm bg-emerald-50 rounded-lg px-3 py-2">
-                          <span className="text-emerald-700 font-bold">Rs {w.amount.toLocaleString()} <span className="text-[11px] bg-white px-1.5 py-0.5 rounded font-bold text-slate-600">{wusoolReasonLabel(w.reason)}{noteText ? ` - ${noteText}` : ""}</span></span>
-                          <span className="text-xs text-slate-500">{new Date(w.created_at).toLocaleString("en-GB")} <button onClick={() => void printCustomer(c)} disabled={printing} className="bg-slate-900 text-white px-2 py-0.5 rounded text-[10px] ml-1 disabled:opacity-50">Print</button></span>
+                        <div key={w.id}>
+                          <div className="flex justify-between text-sm bg-emerald-50 rounded-lg px-3 py-2">
+                            <span className="text-emerald-700 font-bold">Rs {w.amount.toLocaleString()} <span className="text-[11px] bg-white px-1.5 py-0.5 rounded font-bold text-slate-600">{wusoolReasonLabel(w.reason)}{noteText ? ` - ${noteText}` : ""}</span>{isLockedEntry(w.note) && <span className="block text-[10px] font-bold text-slate-500">🔒 Qist / Advance — yahan se edit nahi hoga</span>}</span>
+                            <span className="text-xs text-slate-500 shrink-0 ml-2 text-right">{fmtDT(w.created_at)}<span className="flex gap-1 mt-1 justify-end"><button onClick={() => void printCustomer(c)} disabled={printing} className="bg-slate-900 text-white px-2 py-0.5 rounded text-[10px] disabled:opacity-50">Print</button>{!isLockedEntry(w.note) && (<><button onClick={() => startEdit(w)} className="bg-white border px-2 py-0.5 rounded text-[10px] font-bold">✏️</button><button onClick={() => handleDeleteEntry(w.id, w.amount, w.note)} className="bg-white border border-red-200 text-red-600 px-2 py-0.5 rounded text-[10px] font-bold">🗑️</button></>)}</span></span>
+                          </div>
+                          {editingId === w.id && (
+                            <div className="flex gap-1 mt-1 bg-white border rounded-lg p-2"><input type="number" value={editAmount} onChange={(e) => setEditAmount(e.target.value)} className="w-24 bg-slate-50 border px-2 py-1.5 rounded text-xs font-bold outline-none" /><input value={editNote} onChange={(e) => setEditNote(e.target.value)} placeholder="Note" className="flex-1 bg-slate-50 border px-2 py-1.5 rounded text-xs outline-none" /><button onClick={() => void handleSaveEdit(w.id)} disabled={savingEdit} className="bg-blue-600 text-white px-3 py-1.5 rounded text-xs font-bold disabled:opacity-50">{savingEdit ? "..." : "Save"}</button><button onClick={() => setEditingId(null)} className="bg-white border px-2 py-1.5 rounded text-xs">Cancel</button></div>
+                          )}
                         </div>
                       );
                     })}
                     {c.wusool.length === 0 && <p className="text-slate-400 text-sm">Abhi tak koi Wusool nahi hua</p>}
                   </div>
                 </div>
-
                 {c.returns.length > 0 && (
-                  <div className="mt-3">
-                    <p className="font-bold text-sm">↩️ Return History</p>
-                    <div className="space-y-1 mt-2">
-                      {c.returns.map((w) => (
-                        <div key={w.id} className="flex justify-between text-sm bg-blue-50 rounded-lg px-3 py-2">
-                          <span className="text-blue-700 font-bold">- Rs {w.amount.toLocaleString()} • {w.note}</span>
-                          <span className="text-xs text-slate-500">{new Date(w.created_at).toLocaleString("en-GB")}</span>
-                        </div>
-                      ))}
-                    </div>
-                  </div>
+                  <div className="mt-3"><p className="font-bold text-sm">↩️ Return History</p><div className="space-y-1 mt-2">{c.returns.map((w) => (<div key={w.id} className="flex justify-between text-sm bg-blue-50 rounded-lg px-3 py-2"><span className="text-blue-700 font-bold">- Rs {w.amount.toLocaleString()} • {w.note}</span><span className="text-xs text-slate-500">{fmtDT(w.created_at)}</span></div>))}</div></div>
                 )}
-
-                <div className="flex gap-2 mt-4">
-                  <input
-                    className="flex-1 bg-slate-50 border px-3 py-2.5 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500"
-                    placeholder="Wusool Amount — e.g 100"
-                    type="number"
-                    value={pay[c.id] || ""}
-                    onChange={(e) => setPay((prev) => ({ ...prev, [c.id]: e.target.value }))}
-                  />
-                  <button onClick={() => void addPayment(c.id, Number(pay[c.id] || 0), c.total_udhar)} disabled={paying === c.id} className="bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">{paying === c.id ? "Saving..." : "Wusool"}</button>
-                  <button onClick={() => void printCustomer(c)} disabled={printing} className="bg-slate-100 px-4 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">🖨️ Print</button>
-                </div>
-                <div className="flex gap-2 mt-2">
-                  <select
-                    value={payReason[c.id] || ""}
-                    onChange={(e) => setPayReason((prev) => ({ ...prev, [c.id]: e.target.value }))}
-                    className="flex-1 bg-white border px-3 py-2.5 rounded-xl text-sm font-bold outline-none"
-                  >
-                    <option value="">⚠️ Reason Select Karo — Ye paisa kis cheez ka hai?</option>
-                    {WUSOOL_REASONS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
-                  </select>
-                </div>
-                {(payReason[c.id] === "other" || payReason[c.id] === "accessories") && (
-                  <input
-                    value={payDetail[c.id] || ""}
-                    onChange={(e) => setPayDetail((prev) => ({ ...prev, [c.id]: e.target.value }))}
-                    placeholder={payReason[c.id] === "accessories" ? "🎧 Kya liya tha? e.g. Charger, Cover, Handsfree" : "📝 Detail likho — e.g. Charger ka paisa"}
-                    className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500 mt-2"
-                  />
-                )}
-                <div className="flex justify-between text-sm mt-3">
-                  <span className="font-bold">Total Paid: Rs {c.totalPaid.toLocaleString()}</span>
-                  <span className="font-bold text-blue-500">Remaining: Rs {c.total_udhar.toLocaleString()}</span>
-                </div>
-
-                {c.total_udhar <= 0 && (
-                  <div className="mt-4 bg-blue-50 border border-blue-100 rounded-xl p-3 flex justify-between items-center">
-                    <p className="text-xs text-blue-600 font-bold">Udhar Clear hai — Khata rakhna hai ya delete karna hai?</p>
-                    <div className="flex gap-2">
-                      <button onClick={() => setExpanded(null)} className="bg-white border px-3 py-2 rounded-xl font-bold text-xs">Keep as it is</button>
-                      <button onClick={() => void handleDeleteCustomer(c.id, c.name)} className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-2 rounded-xl font-bold text-xs">🗑️ Delete Khata</button>
-                    </div>
-                  </div>
-                )}
+                <div className="flex gap-2 mt-4"><input className="flex-1 bg-slate-50 border px-3 py-2.5 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500" placeholder="Wusool Amount — e.g 100" type="number" value={pay[c.id] || ""} onChange={(e) => setPay((prev) => ({ ...prev, [c.id]: e.target.value }))} /><button onClick={() => addPayment(c.id, Number(pay[c.id] || 0), c.total_udhar)} disabled={paying === c.id} className="bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">{paying === c.id ? "Saving..." : "Wusool"}</button><button onClick={() => void printCustomer(c)} disabled={printing} className="bg-slate-100 px-4 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">🖨️ Print</button></div>
+                <div className="flex gap-2 mt-2"><select value={payReason[c.id] || ""} onChange={(e) => setPayReason((prev) => ({ ...prev, [c.id]: e.target.value }))} className="flex-1 bg-white border px-3 py-2.5 rounded-xl text-sm font-bold outline-none"><option value="">⚠️ Reason Select Karo — Ye paisa kis cheez ka hai?</option>{WUSOOL_REASONS.filter((r) => r.value !== "cash_udhar").map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}</select></div>
+                {(payReason[c.id] === "other" || payReason[c.id] === "accessories") && (<input value={payDetail[c.id] || ""} onChange={(e) => setPayDetail((prev) => ({ ...prev, [c.id]: e.target.value }))} placeholder={payReason[c.id] === "accessories" ? "🎧 Kya liya tha? e.g. Charger, Cover, Handsfree" : "📝 Detail likho — e.g. Charger ka paisa"} className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500 mt-2" />)}
+                <div className="flex justify-between text-sm mt-3"><span className="font-bold">Total Paid: Rs {c.totalPaid.toLocaleString()}</span><span className="font-bold text-blue-500">Remaining: Rs {c.total_udhar.toLocaleString()}</span></div>
+                {c.total_udhar <= 0 && (<div className="mt-4 bg-blue-50 border border-blue-100 rounded-xl p-3 flex justify-between items-center"><p className="text-xs text-blue-600 font-bold">Udhar Clear hai — Khata rakhna hai ya delete karna hai?</p><div className="flex gap-2"><button onClick={() => setExpanded(null)} className="bg-white border px-3 py-2 rounded-xl font-bold text-xs">Keep as it is</button><button onClick={() => handleDeleteCustomer(c.id, c.name)} className="bg-blue-600 hover:bg-blue-700 text-white px-3 py-2 rounded-xl font-bold text-xs">🗑️ Delete Khata</button></div></div>)}
               </div>
             )}
           </div>
         ))}
       </div>
+      {filtered.length === 0 && (<div className="bg-white rounded-2xl border p-10 text-center mt-3"><p className="text-4xl">📒</p><p className="font-bold mt-2">Koi Khata nahi mila</p><p className="text-slate-500 text-sm">Purana Udhar upar wale button se add karo, ya Sale Page → Udhar → Naam likh ke Sale karo — Yahan auto Khata ban jayega.</p><a href="/dashboard/sales" className="inline-block bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm mt-3">→ POS Sale pe jao</a></div>)}
 
-      {filtered.length === 0 && (
-        <div className="bg-white rounded-2xl border p-10 text-center mt-3">
-          <p className="text-4xl">📒</p>
-          <p className="font-bold mt-2">Koi Khata nahi mila</p>
-          <p className="text-slate-500 text-sm">Purana Udhar upar wale button se add karo, ya Sale Page → Udhar → Naam likh ke Sale karo — Yahan auto Khata ban jayega.</p>
-          <a href="/dashboard/sales" className="inline-block bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm mt-3">→ POS Sale pe jao</a>
+      {pendingOld && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
+            <p className="text-4xl text-center">📒</p>
+            <p className="font-black text-center mt-2 text-lg">{oldName} ka Rs {oldAmount} purana udhar add karna hai?</p>
+            <p className="text-slate-500 text-sm text-center mt-1">{oldPhone ? `Phone: ${oldPhone}` : ""} {oldNote ? `• ${oldNote}` : ""}</p>
+            <div className="flex gap-2 mt-4">
+              <button onClick={() => setPendingOld(false)} disabled={savingOld} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
+              <button onClick={() => void doAddOldKhata()} disabled={savingOld} className="flex-1 bg-amber-500 text-white py-3 rounded-xl font-bold disabled:opacity-50">{savingOld ? "⏳ Saving..." : "✅ Haan, Add Karo"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingDeleteEntry && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
+            <p className="text-4xl text-center">⚠️</p>
+            <p className="font-black text-center mt-2 text-lg">Ye Wusool entry delete karni hai?</p>
+            <p className="text-slate-500 text-sm text-center mt-1">Rs {pendingDeleteEntry.amount} • Baqi hisaab auto theek ho jayega</p>
+            <div className="flex gap-2 mt-4">
+              <button onClick={() => setPendingDeleteEntry(null)} disabled={deletingEntry} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
+              <button onClick={() => void doDeleteEntry()} disabled={deletingEntry} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{deletingEntry ? "⏳ Deleting..." : "🗑️ Haan, Delete Karo"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingPayment && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
+            <p className="text-4xl text-center">💰</p>
+            <p className="font-black text-center mt-2 text-lg">Rs {pendingPayment.amount} Wusool karna hai?</p>
+            <p className="text-slate-500 text-sm text-center mt-1">Reason: {pendingPayment.label}{pendingPayment.detail ? ` - ${pendingPayment.detail}` : ""}<br />Baqi Rs {pendingPayment.current - pendingPayment.amount} reh jayega</p>
+            <div className="flex gap-2 mt-4">
+              <button onClick={() => setPendingPayment(null)} disabled={paying !== null} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
+              <button onClick={() => void doAddPayment()} disabled={paying !== null} className="flex-1 bg-blue-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{paying !== null ? "⏳ Saving..." : "✅ Haan, Wusool Karo"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingDeleteCustomer && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
+            <p className="text-4xl text-center">⚠️</p>
+            <p className="font-black text-center mt-2 text-lg">{pendingDeleteCustomer.name} ka Khata DELETE karna hai?</p>
+            <p className="text-slate-500 text-sm text-center mt-1">Customer + Khata History delete ho jayega. Sales History (Bills) delete NAHI hogi. Pakka?</p>
+            <div className="flex gap-2 mt-4">
+              <button onClick={() => setPendingDeleteCustomer(null)} disabled={deletingCustomer} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
+              <button onClick={() => void doDeleteCustomer()} disabled={deletingCustomer} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{deletingCustomer ? "⏳ Deleting..." : "🗑️ Haan, Delete Karo"}</button>
+            </div>
+          </div>
         </div>
       )}
     </div>

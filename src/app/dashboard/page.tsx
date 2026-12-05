@@ -1,10 +1,10 @@
 "use client";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { getDb, checkpointDb, restoreBackup, getMobileDashboard, type Product, type Customer, type Sale } from "@/lib/db";
 import { invoke } from "@tauri-apps/api/core";
 import Link from "next/link";
 
-type Stats = { products: number; stockValue: number; stockSellValue: number; todaySale: number; todayProfit: number; monthSale: number; monthProfit: number; yearSale: number; yearProfit: number; lowStock: number; udhar: number; denaHai: number; asalBachat: number; todayQistDue: number; lateQist: number; todayBills: number; monthBills: number; yearBills: number; phonesCount: number; phonesQty: number; phonesBuy: number; phonesSell: number; accCount: number; accQty: number; accBuy: number; accSell: number };
+type Stats = { products: number; stockValue: number; stockSellValue: number; todaySale: number; todayProfit: number; monthSale: number; monthProfit: number; yearSale: number; yearProfit: number; lowStock: number; udhar: number; cashBaqi: number; khataBaqi: number; denaHai: number; asalBachat: number; todayQistDue: number; lateQist: number; todayBills: number; monthBills: number; yearBills: number; phonesCount: number; phonesQty: number; phonesBuy: number; phonesSell: number; accCount: number; accQty: number; accBuy: number; accSell: number };
 type ItemRow = { sale_id: number; product_name: string; qty: number; price: number; unit_label?: string; unit_factor?: number; imei?: string; imei2?: string };
 type RecentSale = Sale & { items: ItemRow[]; customerName: string };
 type TopItem = { name: string; qty: number; baseQty: number; total: number; base_unit: string };
@@ -20,7 +20,7 @@ function imeiLabel(imei?: string, imei2?: string): string {
 }
 
 export default function Dashboard() {
-  const [s, setS] = useState<Stats>({ products: 0, stockValue: 0, stockSellValue: 0, todaySale: 0, todayProfit: 0, monthSale: 0, monthProfit: 0, yearSale: 0, yearProfit: 0, lowStock: 0, udhar: 0, denaHai: 0, asalBachat: 0, todayQistDue: 0, lateQist: 0, todayBills: 0, monthBills: 0, yearBills: 0, phonesCount: 0, phonesQty: 0, phonesBuy: 0, phonesSell: 0, accCount: 0, accQty: 0, accBuy: 0, accSell: 0 });
+  const [s, setS] = useState<Stats>({ products: 0, stockValue: 0, stockSellValue: 0, todaySale: 0, todayProfit: 0, monthSale: 0, monthProfit: 0, yearSale: 0, yearProfit: 0, lowStock: 0, udhar: 0, cashBaqi: 0, khataBaqi: 0, denaHai: 0, asalBachat: 0, todayQistDue: 0, lateQist: 0, todayBills: 0, monthBills: 0, yearBills: 0, phonesCount: 0, phonesQty: 0, phonesBuy: 0, phonesSell: 0, accCount: 0, accQty: 0, accBuy: 0, accSell: 0 });
   const [low, setLow] = useState<Product[]>([]);
   const [recent, setRecent] = useState<RecentSale[]>([]);
   const [top, setTop] = useState<TopItem[]>([]);
@@ -29,6 +29,12 @@ export default function Dashboard() {
   const [backupMsg, setBackupMsg] = useState("");
   const [lastBackup, setLastBackup] = useState("");
   const [backupBusy, setBackupBusy] = useState(false);
+
+  // ✅ Header date — useMemo me, taake render me new Date() ka error na aaye:
+  const todayLabel = useMemo(
+    () => new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" }),
+    []
+  );
 
   async function load() {
     const db = await getDb();
@@ -68,6 +74,16 @@ export default function Dashboard() {
     `);
 
     const row = stats[0];
+
+    // ✅ Cash Baqi alag — sirf Cash wali entries se:
+    const cashRow = await db.select<{ cashBaqi: number }[]>(`
+      SELECT COALESCE(SUM(CASE WHEN type='udhar' THEN amount ELSE 0 END),0)
+           - COALESCE(SUM(CASE WHEN type='paid' THEN amount ELSE 0 END),0) as cashBaqi
+      FROM khata WHERE reason='cash_udhar'
+    `);
+    const cashBaqi = Math.max(0, cashRow[0]?.cashBaqi ?? 0);
+    const khataBaqi = Math.max(0, row.udhar - cashBaqi);
+
     const mobile = await getMobileDashboard().catch(() => ({ lenaHai: row.udhar, denaHai: 0, asalBachat: row.udhar, todayQistDue: 0, lateQist: 0, todaySale: row.todaySale }));
     setS({
       products: row.products,
@@ -81,6 +97,8 @@ export default function Dashboard() {
       yearProfit: row.yearProfit,
       lowStock: row.lowStock,
       udhar: row.udhar,
+      cashBaqi,
+      khataBaqi,
       denaHai: mobile.denaHai,
       asalBachat: mobile.asalBachat,
       todayQistDue: mobile.todayQistDue,
@@ -215,7 +233,8 @@ export default function Dashboard() {
     { label: "Today Profit", value: `Rs ${s.todayProfit.toLocaleString()}`, sub: "Profit on today's sales", icon: "📈", color: "text-blue-600 bg-blue-50" },
     { label: "Month Sale", value: `Rs ${s.monthSale.toLocaleString()}`, sub: `${s.monthBills} bills • Profit Rs ${s.monthProfit.toLocaleString()}`, icon: "📅", color: "text-indigo-600 bg-indigo-50" },
     { label: "This Year Sale", value: `Rs ${s.yearSale.toLocaleString()}`, sub: `${s.yearBills} bills • Profit Rs ${s.yearProfit.toLocaleString()}`, icon: "🏆", color: "text-violet-600 bg-violet-50" },
-    { label: "Lena Hai - Khata", value: `Rs ${s.udhar.toLocaleString()}`, sub: "Customers se lena hai", icon: "📒", color: "text-blue-600 bg-blue-50" },
+    { label: "Lena Hai - Khata / Qist", value: `Rs ${s.khataBaqi.toLocaleString()}`, sub: "Khata + Qist — Cash is me nahi hai", icon: "📒", color: "text-blue-600 bg-blue-50" },
+    { label: "Lena Hai - Cash Udhar", value: `Rs ${s.cashBaqi.toLocaleString()}`, sub: "Cash diya hua wapas lena hai", icon: "💸", color: "text-blue-600 bg-blue-50" },
     { label: "Dena Hai - Mera Qarz", value: `Rs ${s.denaHai.toLocaleString()}`, sub: "Supplier / Dost ko dena hai", icon: "💸", color: "text-red-600 bg-red-50" },
     { label: "Asal Bachat", value: `Rs ${s.asalBachat.toLocaleString()}`, sub: "Lena - Dena = Asal", icon: "🧮", color: "text-emerald-600 bg-emerald-50" },
     { label: "Qist Due", value: `${s.todayQistDue} aaj • ${s.lateQist} late`, sub: "Aaj wali + Late qistein", icon: "📅", color: "text-amber-600 bg-amber-50" },
@@ -235,7 +254,7 @@ export default function Dashboard() {
   return (
     <div className="p-7">
       <div className="flex justify-between items-end">
-        <div><h2 className="text-3xl font-black tracking-tight">Dashboard</h2><p className="text-slate-500 mt-1">IMPORTED Mobile Center • Shewa Adda Chowk, Swabi — Today Overview • {new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })}</p></div>
+        <div><h2 className="text-3xl font-black tracking-tight">Dashboard</h2><p className="text-slate-500 mt-1">IMPORTED Mobile Center • Shewa Adda Chowk, Swabi — Today Overview • {todayLabel}</p></div>
         <Link href="/dashboard/sales" className="bg-blue-600 hover:bg-blue-700 text-white px-5 py-3 rounded-xl font-bold">+ New Sale →</Link>
       </div>
       <div className="grid grid-cols-3 gap-4 mt-6">

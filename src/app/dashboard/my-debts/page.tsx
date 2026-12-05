@@ -4,6 +4,17 @@ import { getDb, addMyDebt, payMyDebt, SHOP, WUSOOL_REASONS, wusoolReasonLabel, t
 
 type DebtWithPayments = MyDebt & { payments: { id: number; amount: number; note: string; created_at: string }[] };
 
+// ✅ CHECKED + FIXED — Time 12-hour me: 09:13:47 PM (24-hour nahi: 21:13:47)
+function fmtDT(d: string): string {
+  const dt = new Date(d);
+  if (isNaN(dt.getTime())) return d;
+  return dt.toLocaleString("en-GB", {
+    day: "2-digit", month: "2-digit", year: "numeric",
+    hour: "2-digit", minute: "2-digit", second: "2-digit",
+    hour12: true,
+  });
+}
+
 export default function MyDebtsPage() {
   const [list, setList] = useState<DebtWithPayments[]>([]);
   const [search, setSearch] = useState("");
@@ -22,6 +33,11 @@ export default function MyDebtsPage() {
   const [totalAmount, setTotalAmount] = useState("");
   const [dueDate, setDueDate] = useState("");
 
+  // ✅ NAYA — Tauri me confirm() kaam nahi karta, is liye 2 apne popup:
+  const [pendingSave, setPendingSave] = useState(false);
+  const [pendingPay, setPendingPay] = useState<{ d: MyDebt; amt: number; note: string; label: string } | null>(null);
+  const [paying, setPaying] = useState(false);
+
   async function load() {
     const db = await getDb();
     const debts = await db.select<MyDebt[]>("SELECT * FROM my_debts ORDER BY status='pending' DESC, due_date ASC, id DESC");
@@ -31,16 +47,21 @@ export default function MyDebtsPage() {
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); }, []);
 
-  async function save() {
+  // ✅ NAYA — Qarz Save: pehle popup, YES pe asli save:
+  function save() {
     if (saving) return;
     if (!personName.trim()) return alert("Naam likho — kisko dena hai?");
     if (!totalAmount || Number(totalAmount) <= 0) return alert("Kitna dena hai?");
     if (!reason.trim()) return alert("Kis cheez ka dena hai? — e.g. 2 iPhone liye the");
-    if (!confirm(`${personName} ko Rs ${totalAmount} dena hai?\nWajah: ${reason}`)) return;
+    setPendingSave(true);
+  }
+  async function doSave() {
+    if (!pendingSave || saving) return;
     setSaving(true);
     try {
       await addMyDebt({ personName, phone, type, reason, totalAmount: Number(totalAmount), dueDate });
       alert(`✅ Qarz add ho gaya — ${personName} ko Rs ${totalAmount} dena hai`);
+      setPendingSave(false);
       setPersonName(""); setPhone(""); setType("supplier"); setReason(""); setTotalAmount(""); setDueDate("");
       setShowForm(false);
       void load();
@@ -48,24 +69,34 @@ export default function MyDebtsPage() {
     finally { setSaving(false); }
   }
 
-  async function doPay(d: MyDebt) {
+  // ✅ NAYA — Qarz Payment: pehle popup, YES pe asli payment:
+  function doPay(d: MyDebt) {
     const amt = Number(payAmt[d.id] || 0);
     if (!amt || amt <= 0) return alert("Amount likho");
     if (amt > d.remaining) return alert(`Baqi sirf Rs ${d.remaining} dena hai`);
-    const reasonVal = (payReason[d.id] || "phone").trim() || "phone";
+    const reasonVal = (payReason[d.id] || "").trim();
+    if (!reasonVal) return alert("⚠️ Reason select karo — Ye paisa kis cheez ka hai?");
     const detail = (payDetail[d.id] || "").trim();
     if (reasonVal === "other" && !detail) return alert("Other me detail likho — e.g. Charger ka paisa");
+    if (reasonVal === "accessories" && !detail) return alert("Accessories me detail likho — Kya tha? e.g. Charger, Cover");
     const reasonLabel = wusoolReasonLabel(reasonVal);
     const note = detail ? `${reasonLabel} - ${detail}` : `${reasonLabel} - Qarz: ${d.reason}`;
-    if (!confirm(`${d.person_name} ko Rs ${amt} dena hai?\nReason: ${note}\nBaqi Rs ${d.remaining - amt} reh jayega.`)) return;
+    setPendingPay({ d, amt, note, label: reasonLabel });
+  }
+  async function doConfirmPay() {
+    if (!pendingPay || paying) return;
+    const { d, amt, note, label } = pendingPay;
+    setPaying(true);
     try {
       await payMyDebt(d.id, amt, note);
-      alert(`✅ Rs ${amt} de diya — ${reasonLabel} — Baqi Rs ${d.remaining - amt}`);
+      alert(`✅ Rs ${amt} de diya — ${label} — Baqi Rs ${d.remaining - amt}`);
+      setPendingPay(null);
       setPayAmt((m) => ({ ...m, [d.id]: "" }));
       setPayReason((m) => ({ ...m, [d.id]: "" }));
       setPayDetail((m) => ({ ...m, [d.id]: "" }));
       void load();
     } catch (e) { alert("Fail: " + String(e)); }
+    finally { setPaying(false); }
   }
 
   const q = search.trim().toLowerCase();
@@ -105,7 +136,7 @@ export default function MyDebtsPage() {
             <input className={`${input} col-span-2`} placeholder="📝 Kis cheez ka dena hai? * e.g. 2 iPhone liye the" value={reason} onChange={(e) => setReason(e.target.value)} />
             <input className={`${input} bg-white font-black col-span-2`} placeholder="💰 Kitna dena hai? * e.g. 50000" type="number" value={totalAmount} onChange={(e) => setTotalAmount(e.target.value)} />
           </div>
-          <button onClick={() => void save()} disabled={saving} className="w-full bg-slate-900 text-white py-3 rounded-xl font-bold disabled:opacity-50">{saving ? "⏳ Saving..." : "✅ Qarz Save Karo"}</button>
+          <button onClick={() => save()} disabled={saving} className="w-full bg-slate-900 text-white py-3 rounded-xl font-bold disabled:opacity-50">{saving ? "⏳ Saving..." : "✅ Qarz Save Karo"}</button>
         </div>
       )}
 
@@ -136,7 +167,7 @@ export default function MyDebtsPage() {
                     {d.payments.map((p) => (
                       <div key={p.id} className="flex justify-between text-sm bg-emerald-50 rounded-lg px-3 py-2">
                         <span className="text-emerald-700 font-bold">Rs {p.amount.toLocaleString()} diya • {p.note === "Payment diya" ? "📒 Purana - Reason nahi likha tha" : p.note}</span>
-                        <span className="text-xs text-slate-500">{new Date(p.created_at).toLocaleString("en-GB")}</span>
+                        <span className="text-xs text-slate-500">{fmtDT(p.created_at)}</span>
                       </div>
                     ))}
                   </div>
@@ -145,7 +176,7 @@ export default function MyDebtsPage() {
                   <div className="space-y-2">
                     <div className="flex gap-2">
                       <input type="number" className="flex-1 bg-slate-50 border px-3 py-2.5 rounded-xl text-sm outline-none" placeholder={`Kitna dena hai? Baqi Rs ${d.remaining}`} value={payAmt[d.id] || ""} onChange={(e) => setPayAmt((m) => ({ ...m, [d.id]: e.target.value }))} />
-                      <button onClick={() => void doPay(d)} className="bg-red-600 hover:bg-red-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm">💸 Paisa De Diya</button>
+                      <button onClick={() => doPay(d)} className="bg-red-600 hover:bg-red-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm">💸 Paisa De Diya</button>
                     </div>
                     <select
                       value={payReason[d.id] || ""}
@@ -153,7 +184,7 @@ export default function MyDebtsPage() {
                       className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm font-bold outline-none"
                     >
                       <option value="">⚠️ Reason Select Karo — Ye paisa kis cheez ka hai?</option>
-                      {WUSOOL_REASONS.map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
+                      {WUSOOL_REASONS.filter((r) => r.value !== "cash_udhar").map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
                     </select>
                     {(payReason[d.id] === "other" || payReason[d.id] === "accessories") && (
                       <input
@@ -178,6 +209,36 @@ export default function MyDebtsPage() {
           </div>
         )}
       </div>
+
+      {/* ✅ NAYA — Qarz Save Confirm Popup */}
+      {pendingSave && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
+            <p className="text-4xl text-center">💸</p>
+            <p className="font-black text-center mt-2 text-lg">{personName} ko Rs {totalAmount} dena hai?</p>
+            <p className="text-slate-500 text-sm text-center mt-1">Wajah: {reason}</p>
+            <div className="flex gap-2 mt-4">
+              <button onClick={() => setPendingSave(false)} disabled={saving} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
+              <button onClick={() => void doSave()} disabled={saving} className="flex-1 bg-slate-900 text-white py-3 rounded-xl font-bold disabled:opacity-50">{saving ? "⏳ Saving..." : "✅ Haan, Save Karo"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ✅ NAYA — Qarz Payment Confirm Popup */}
+      {pendingPay && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
+            <p className="text-4xl text-center">💸</p>
+            <p className="font-black text-center mt-2 text-lg">{pendingPay.d.person_name} ko Rs {pendingPay.amt} dena hai?</p>
+            <p className="text-slate-500 text-sm text-center mt-1">Reason: {pendingPay.note}<br />Baqi Rs {pendingPay.d.remaining - pendingPay.amt} reh jayega</p>
+            <div className="flex gap-2 mt-4">
+              <button onClick={() => setPendingPay(null)} disabled={paying} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
+              <button onClick={() => void doConfirmPay()} disabled={paying} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{paying ? "⏳ Saving..." : "✅ Haan, De Diya"}</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }
