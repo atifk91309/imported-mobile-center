@@ -76,7 +76,7 @@ export default function CustomersPage() {
   async function load() {
     const db = await getDb();
     const custs = await db.select<Customer[]>("SELECT * FROM customers ORDER BY total_udhar DESC, id DESC");
-    const sales = await db.select<SaleRow[]>("SELECT * FROM sales WHERE customer_id IS NOT NULL ORDER BY id DESC");
+    const sales = await db.select<SaleRow[]>("SELECT * FROM sales WHERE customer_id IS NOT NULL AND type != 'cash' ORDER BY id DESC");
     const saleIds = sales.map((s) => s.id);
     const items: ItemRow[] = [];
     for (let i = 0; i < saleIds.length; i += 900) {
@@ -120,7 +120,7 @@ export default function CustomersPage() {
         const khataUdhar = Math.max(0, totalBill - allPaid);
         return { ...c, total_udhar: khataUdhar, sales: mySales, wusool: myWusool, returns: myReturns, udharEntries, totalBill, totalPaid };
       })
-      .filter((c) => c.sales.length > 0 || c.udharEntries.length > 0 || c.wusool.length > 0 || c.returns.length > 0);
+      .filter((c) => c.udharEntries.length > 0 || c.wusool.length > 0 || c.returns.length > 0);
     setList(full);
   }
 // eslint-disable-next-line react-hooks/set-state-in-effect

@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { getDb, getAllCategories, saveProduct, deleteProduct, type Product } from "@/lib/db";
+import ProductHistoryModal from "@/components/ProductHistoryModal";
 
 const DEFAULT_CATEGORIES = ["iPhone", "Samsung", "Vivo", "Oppo", "Xiaomi", "Realme", "Infinix", "Tecno", "Accessories", "Other"];
 const CONDITIONS = ["New", "Used", "Kit", "PTA", "Non-PTA", "PTA Approved", "Jazz / Warid"];
@@ -30,6 +31,8 @@ export default function ProductsPage() {
   const [deleting, setDeleting] = useState(false);
   // ✅ NAYA — Other dabane pe Nokia / Motorola / OnePlus likhne ke liye:
   const [customCategory, setCustomCategory] = useState("");
+  // ✅ NAYA — History Modal ke liye:
+  const [historyProduct, setHistoryProduct] = useState<{ id: number; name: string } | null>(null);
   const PAGE_SIZE = 50;
 
   useEffect(() => {
@@ -76,10 +79,9 @@ export default function ProductsPage() {
     setStockValue(v[0]?.v ?? 0);
     setStockSellValue(v[0]?.s ?? 0);
   }
-  
- 
+
   // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { void loadCategories(); void load(page, search, catFilter); }, 
+  useEffect(() => { void loadCategories(); void load(page, search, catFilter); },
    // eslint-disable-next-line react-hooks/exhaustive-deps
   [page, catFilter]);
   async function onSearch(q: string) { setSearch(q); setPage(0); void load(0, q, catFilter); }
@@ -99,6 +101,10 @@ export default function ProductsPage() {
     if (saving) return;
     if (!form.name || !form.price) return alert("Name & Price required");
     // ✅ NAYA — Other hai to custom wali brand use hogi, warna wahi category:
+     if (Number(form.price) <= 0) return alert("⛔ Sale Price 0 se zyada likho — 0 wala mobile bikega to nuksaan hoga");
+    if (Number(form.cost || 0) < 0) return alert("⛔ Cost minus me nahi ho sakta");
+    if (Number(form.stock || 0) < 0) return alert("⛔ Stock minus me nahi ho sakta — 0 likho agar Stock nahi hai");
+    if (Number(form.warranty_days || 0) < 0) return alert("⛔ Warranty Days minus me nahi ho sakte");
     if (form.category === "Other" && !customCategory.trim()) return alert("⚠️ Brand likho — e.g. Nokia / Motorola / OnePlus");
     const cleanCat = form.category === "Other" ? customCategory.trim() : (form.category.trim() || "iPhone");
     const cleanBarcode = normalizeBarcode(form.barcode.trim());
@@ -266,7 +272,7 @@ export default function ProductsPage() {
       <div className="bg-white rounded-2xl border mt-4 overflow-hidden">
         <table className="w-full text-sm"><thead><tr className="bg-slate-50 text-left text-slate-500"><th className="px-5 py-3 font-bold">Mobile</th><th className="px-3 py-3 font-bold">Category</th><th className="px-3 py-3 font-bold">IMEI / Barcode</th><th className="px-3 py-3 font-bold">Price</th><th className="px-3 py-3 font-bold">Cost</th><th className="px-3 py-3 font-bold">Profit</th><th className="px-3 py-3 font-bold">Stock</th><th className="px-3 py-3 font-bold">Total Buy</th><th className="px-3 py-3 font-bold text-right">Action</th></tr></thead>
           <tbody>{list.map((p) => (
-            <tr key={p.id} className="border-t hover:bg-slate-50"><td className="px-5 py-3 font-bold">{p.name}<p className="text-xs text-slate-400 font-normal">{p.company || ""} • {p.condition || "Used"}{p.warranty_days ? ` • ${p.warranty_days} din warranty` : ""}</p></td><td className="px-3 py-3"><span className="px-2 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-600">{p.category || "iPhone"}</span></td><td className="px-3 py-3 text-slate-500 font-mono text-xs">{p.imei ? `IMEI 1: ${p.imei}` : "—"}{p.imei2 ? <><br />IMEI 2: {p.imei2}</> : null}<br /><span className="text-[10px]">{p.barcode || ""}</span></td><td className="px-3 py-3 font-bold text-blue-600">Rs {p.price}</td><td className="px-3 py-3">Rs {p.cost}</td><td className="px-3 py-3 text-blue-600 font-bold">Rs {p.price - p.cost}</td><td className="px-3 py-3"><span className={`px-2.5 py-1 rounded-full text-xs font-bold ${p.stock <= 0 ? "bg-blue-100 text-blue-700" : p.stock <= 5 ? "bg-amber-100 text-amber-700" : "bg-green-100 text-green-700"}`}>{p.stock <= 0 ? "Out of Stock" : `${p.stock} pcs in stock`}</span></td><td className="px-3 py-3 font-bold text-slate-700">Rs {(p.cost * Math.max(0, p.stock)).toLocaleString()}</td><td className="px-3 py-3 text-right"><button onClick={() => edit(p)} className="bg-blue-50 text-blue-700 px-3 py-1.5 rounded-lg font-bold mr-2">Edit</button><button onClick={() => void del(p.id, p.name)} className="bg-red-50 text-red-600 hover:bg-red-100 px-3 py-1.5 rounded-lg font-bold">Delete</button></td></tr>
+            <tr key={p.id} className="border-t hover:bg-slate-50"><td className="px-5 py-3 font-bold">{p.name}<p className="text-xs text-slate-400 font-normal">{p.company || ""} • {p.condition || "Used"}{p.warranty_days ? ` • ${p.warranty_days} din warranty` : ""}</p></td><td className="px-3 py-3"><span className="px-2 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-600">{p.category || "iPhone"}</span></td><td className="px-3 py-3 text-slate-500 font-mono text-xs">{p.imei ? `IMEI 1: ${p.imei}` : "—"}{p.imei2 ? <><br />IMEI 2: {p.imei2}</> : null}<br /><span className="text-[10px]">{p.barcode || ""}</span></td><td className="px-3 py-3 font-bold text-blue-600">Rs {p.price}</td><td className="px-3 py-3">Rs {p.cost}</td><td className="px-3 py-3 text-blue-600 font-bold">Rs {p.price - p.cost}</td><td className="px-3 py-3"><span className={`px-2.5 py-1 rounded-full text-xs font-bold ${p.stock <= 0 ? "bg-blue-100 text-blue-700" : p.stock <= 5 ? "bg-amber-100 text-amber-700" : "bg-green-100 text-green-700"}`}>{p.stock <= 0 ? "Out of Stock" : `${p.stock} pcs in stock`}</span></td><td className="px-3 py-3 font-bold text-slate-700">Rs {(p.cost * Math.max(0, p.stock)).toLocaleString()}</td><td className="px-3 py-3 text-right whitespace-nowrap"><button onClick={() => edit(p)} className="bg-blue-50 text-blue-700 px-3 py-1.5 rounded-lg font-bold mr-2">Edit</button><button onClick={() => setHistoryProduct({ id: p.id, name: p.name })} className="bg-violet-100 text-violet-700 hover:bg-violet-200 px-3 py-1.5 rounded-lg font-bold mr-2">History</button><button onClick={() => void del(p.id, p.name)} className="bg-red-50 text-red-600 hover:bg-red-100 px-3 py-1.5 rounded-lg font-bold">Delete</button></td></tr>
           ))}</tbody></table>
         {list.length === 0 && <p className="p-8 text-center text-slate-400">No products found — {catFilter !== "All" ? `Is category (${catFilter}) me koi mobile nahi` : "Add karo"}</p>}
         <div className="flex justify-between items-center p-4 border-t">
@@ -289,6 +295,15 @@ export default function ProductsPage() {
             </div>
           </div>
         </div>
+      )}
+
+      {/* ✅ NAYA — Product History Modal */}
+      {historyProduct && (
+        <ProductHistoryModal
+          productId={historyProduct.id}
+          productName={historyProduct.name}
+          onClose={() => setHistoryProduct(null)}
+        />
       )}
     </div>
   );

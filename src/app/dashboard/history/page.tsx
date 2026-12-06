@@ -27,6 +27,9 @@ export default function History() {
   const [returnQty, setReturnQty] = useState<Record<string, number>>({});
   const [paperSize, setPaperSize] = useState<PaperSize>("80mm");
   const [printing, setPrinting] = useState(false);
+  // ✅ NAYA — Tauri me confirm() nahi chalta, is liye popup:
+  const [pendingReturn, setPendingReturn] = useState<{ sale: SaleWithItems; item: SaleItem; qty: number } | null>(null);
+  const [returning, setReturning] = useState(false);
 
   useEffect(() => {
     try {
@@ -72,9 +75,17 @@ export default function History() {
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); }, []);
 
+  // ✅ NAYA — confirm() hata diya, ab sirf popup kholega:
   async function handlePartialReturn(sale: SaleWithItems, item: SaleItem, qty: number) {
     if (qty <= 0 || qty > item.qty) return alert(`Sirf 1 se ${item.qty} tak return ho sakta hai`);
-    if (!confirm(`${item.product_name} x${qty} Return karna hai? Stock wapis ayega.`)) return;
+    setPendingReturn({ sale, item, qty });
+  }
+
+  // ✅ NAYA — Asli Return, popup ke YES se chalega:
+  async function doReturn() {
+    if (!pendingReturn || returning) return;
+    const { sale, item, qty } = pendingReturn;
+    setReturning(true);
     try {
       await processReturn({
         saleId: sale.id, itemId: item.id,
@@ -85,9 +96,11 @@ export default function History() {
         unitFactor: 1,
       });
       alert(`✅ ${item.product_name} x${qty} Return — Rs ${item.price * qty} customer ko WAPIS do`);
+      setPendingReturn(null);
       setReturnQty({});
       void load();
     } catch (e) { alert("Return fail: " + String(e)); }
+    finally { setReturning(false); }
   }
 
   async function openPrintWindow(html: string, title: string) {
@@ -129,7 +142,9 @@ export default function History() {
     const itemsHtml = sale.items.map((c) => `<tr><td style="border:2px solid #000; padding:3px 4px; text-align:left; font-weight:900;">${c.product_name.toUpperCase()}${imeiHtml(c.imei, c.imei2)}</td><td style="border:2px solid #000; padding:3px 4px; text-align:center; font-weight:900;">${Number(c.qty || 0)}</td><td style="border:2px solid #000; padding:3px 4px; text-align:right; font-weight:900;">${fmt(Number(c.price || 0))}</td><td style="border:2px solid #000; padding:3px 4px; text-align:right; font-weight:900;">${fmt(Number(c.price || 0) * Number(c.qty || 0))}</td></tr>`).join("");
     const totalQty = sale.items.reduce((s, c) => s + Number(c.qty || 0), 0);
     const d = new Date(sale.created_at);
-    const html = `<html><head><meta charset="utf-8"><title>Bill #${sale.id} - Reprint</title><style>@page { size: ${pageW} auto; margin: 0; } * { margin:0; padding:0; box-sizing:border-box; } body { font-family: Arial; font-weight:900; width: ${bodyW}; margin: 0 auto; font-size: 13px; color:#000; background:#fff; } h1 { font-size: 20px; text-align:center; } .addr { text-align:center; font-size: 11px; line-height:1.3; margin-top:2px; } table { width:100%; border-collapse:collapse; border:2px solid #000; margin-top:6px; } th, td { border:2px solid #000; padding:3px 4px; font-weight:900; } .thanks { text-align:center; margin-top:10px; }</style></head><body><h1>${SHOP.name.toUpperCase()}</h1><div class="addr">${SHOP.address}<br/>${SHOP.owner}: ${SHOP.phone}</div><p style="margin-top:5px;">Bill #${sale.id} • ${d.toLocaleDateString("en-GB")} ${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</p><p>Customer: ${sale.type === "cash" ? "CASH" : sale.customerName.toUpperCase()} (REPRINT)</p><table><tr><th style="text-align:left">Item</th><th>Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th></tr>${itemsHtml}</table><table><tr><td>Sub Total</td><td style="text-align:right">${fmt(sale.total)}</td></tr><tr><td><b>Grand Total</b></td><td style="text-align:right"><b>${fmt(sale.total)}</b></td></tr><tr><td>Payment</td><td style="text-align:right">${sale.type === "udhar" ? "0.00" : fmt(sale.cash)}</td></tr><tr><td>Change</td><td style="text-align:right">${sale.type === "cash" ? fmt(sale.change_amt) : "0.00"}</td></tr></table><p style="margin-top:5px;">Items: ${totalQty} pcs</p><div class="thanks">THANK YOU<br/>FOR YOUR KIND VISIT.</div></body></html>`;
+    // ✅ NAYA — Cash pe bhi agar naam hai to naam print hoga, warna CASH:
+    const printCustomer = sale.customerName && sale.customerName !== "Walk-in" ? sale.customerName.toUpperCase() : "CASH";
+    const html = `<html><head><meta charset="utf-8"><title>Bill #${sale.id} - Reprint</title><style>@page { size: ${pageW} auto; margin: 0; } * { margin:0; padding:0; box-sizing:border-box; } body { font-family: Arial; font-weight:900; width: ${bodyW}; margin: 0 auto; font-size: 13px; color:#000; background:#fff; } h1 { font-size: 20px; text-align:center; } .addr { text-align:center; font-size: 11px; line-height:1.3; margin-top:2px; } table { width:100%; border-collapse:collapse; border:2px solid #000; margin-top:6px; } th, td { border:2px solid #000; padding:3px 4px; font-weight:900; } .thanks { text-align:center; margin-top:10px; }</style></head><body><h1>${SHOP.name.toUpperCase()}</h1><div class="addr">${SHOP.address}<br/>${SHOP.owner}: ${SHOP.phone}</div><p style="margin-top:5px;">Bill #${sale.id} • ${d.toLocaleDateString("en-GB")} ${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</p><p>Customer: ${printCustomer} (REPRINT)</p><table><tr><th style="text-align:left">Item</th><th>Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th></tr>${itemsHtml}</table><table><tr><td>Sub Total</td><td style="text-align:right">${fmt(sale.total)}</td></tr><tr><td><b>Grand Total</b></td><td style="text-align:right"><b>${fmt(sale.total)}</b></td></tr><tr><td>Payment</td><td style="text-align:right">${sale.type === "udhar" ? "0.00" : fmt(sale.cash)}</td></tr><tr><td>Change</td><td style="text-align:right">${sale.type === "cash" ? fmt(sale.change_amt) : "0.00"}</td></tr></table><p style="margin-top:5px;">Items: ${totalQty} pcs</p><div class="thanks">THANK YOU<br/>FOR YOUR KIND VISIT.</div></body></html>`;
     void openPrintWindow(html, `Bill #${sale.id} - Reprint`);
   }
 
@@ -244,7 +259,7 @@ export default function History() {
                           {s.items.length === 0 && <p className="font-bold text-sm">Sale #{s.id}</p>}
                         </div>
                         <p className="text-xs text-slate-500 mt-1">
-                          Rs {s.total.toLocaleString()} • Profit Rs {(s.profit ?? 0).toLocaleString()} • {new Date(s.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} • {s.type === "cash" ? "Walk-in • Cash" : `${s.customerName} • ${s.type === "qist" ? "Qist" : "Udhar"}`} • {expanded === s.id ? "▲ Hide" : "▼ Return / Details"}
+                          Rs {s.total.toLocaleString()} • Profit Rs {(s.profit ?? 0).toLocaleString()} • {new Date(s.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} • {s.customerName !== "Walk-in" ? `${s.customerName} • ` : ""}{s.type === "cash" ? "Cash" : s.type === "qist" ? "Qist" : "Udhar"} • {expanded === s.id ? "▲ Hide" : "▼ Return / Details"}
                         </p>
                       </div>
                       <div className="text-right shrink-0 ml-4 flex flex-col items-end gap-1">
@@ -290,6 +305,21 @@ export default function History() {
           <p className="text-4xl">🧾</p>
           <p className="font-bold mt-2">No sales found</p>
           <p className="text-slate-500 text-sm">Is period me koi sale nahi hui, ya search match nahi hua.</p>
+        </div>
+      )}
+
+      {/* ✅ NAYA — Return Confirm Popup (Tauri-safe, confirm() nahi) */}
+      {pendingReturn && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
+            <p className="text-4xl text-center">↩️</p>
+            <p className="font-black text-center mt-2 text-lg">{pendingReturn.item.product_name} x{pendingReturn.qty} Return karna hai?</p>
+            <p className="text-slate-500 text-sm text-center mt-1">Stock wapis ayega • Rs {(pendingReturn.item.price * pendingReturn.qty).toFixed(2)} customer ko WAPIS do</p>
+            <div className="flex gap-2 mt-4">
+              <button onClick={() => setPendingReturn(null)} disabled={returning} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
+              <button onClick={() => void doReturn()} disabled={returning} className="flex-1 bg-blue-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{returning ? "⏳ Returning..." : "✅ Haan, Return Karo"}</button>
+            </div>
+          </div>
         </div>
       )}
     </div>

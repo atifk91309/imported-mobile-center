@@ -128,7 +128,7 @@ function SalesPageInner() {
     } catch (e) { console.error(e); }
   }
   // eslint-disable-next-line react-hooks/set-state-in-effect
-  useEffect(() => { void load(); }, 
+  useEffect(() => { void load(); },
   // eslint-disable-next-line react-hooks/exhaustive-deps
   []);
   useEffect(() => { void loadRecent(period); }, [period]);
@@ -185,9 +185,8 @@ function SalesPageInner() {
   const getPriceText = (p: Product) => priceMap[p.id] ?? String(p.price);
   const numQty = (id: number) => Number(qtyMap[id] ?? 1) || 0;
   const numPrice = (p: Product) => Number(priceMap[p.id] ?? p.price) || 0;
-   
+
   const getQuickWeights = () => [1, 2, 5, 10];
-   
 
   const bumpQty = (p: Product, d: number) => {
     const cur = Number(qtyMap[p.id] ?? 1) || 1;
@@ -218,10 +217,18 @@ function SalesPageInner() {
   const profit = Math.round(cart.reduce((s, c) => s + (Number(c.price || 0) - c.unit_cost) * Number(c.qty || 0), 0) * 100) / 100;
   const change = Number(paid || 0) === 0 ? 0 : Number(paid || 0) - total;
 
+  // ✅ NAYA — Naam select karte hi Phone auto bhar jayega
+  function pickCustomer(name: string) {
+    setUdharName(name);
+    const found = customers.find((c) => c.name.toLowerCase() === name.trim().toLowerCase());
+    if (found) {
+      setUdharPhone(found.phone || "");
+      if (found.cnic) setUdharCnic(found.cnic);
+    }
+  }
+
   async function checkout() {
     if (checkingOut) return;
-    // ✅ FIXED — Phone bhi Udhar pe bik sakta hai. Udhar = poora paisa baqi. Qist alag cheez hai (kiston me).
-    // ❌ Yahan pehle Phone-Udhar rokne wala if tha, wo DELETE kar diya hai.
     if (cart.length === 0) return alert("Cart empty");
     if (cart.some((c) => Number(c.qty || 0) <= 0 || Number(c.price || 0) <= 0)) return alert("Cart me Qty / Price khaali hai — pehle likho");
     const finalUdharName = udharName.trim() || udharPhone.trim();
@@ -233,7 +240,9 @@ function SalesPageInner() {
       const changeVal = saleType === "cash" ? Math.max(0, cashVal - total) : 0;
       let custId: number | null = null;
       let custName = "Walk-in Customer";
-      if (saleType === "udhar") {
+      // ✅ NAYA — Cash pe bhi agar Naam likha hai to Customer banao, warna Walk-in
+      // Udhar pe pehle jaisa hi — Naam zaroori hai
+      if (udharName.trim() || udharPhone.trim()) {
         const nameToSave = udharName.trim() || `Customer ${udharPhone.trim()}`;
         custId = await getOrCreateCustomer(nameToSave, udharPhone.trim(), { cnic: udharCnic });
         custName = nameToSave;
@@ -349,7 +358,7 @@ function SalesPageInner() {
   const itemsHtml = receiptData.items.map((c) => `<tr><td style="border:2px solid #000; padding:${pad}; text-align:left; font-weight:900; word-break:break-word;">${c.name.toUpperCase()}${imeiHtml(c.imei, c.imei2)}</td><td style="border:2px solid #000; padding:${pad}; text-align:center; font-weight:900;">${Number(c.qty || 0)}</td><td style="border:2px solid #000; padding:${pad}; text-align:right; font-weight:900;">${fmt(Number(c.price || 0))}</td><td style="border:2px solid #000; padding:${pad}; text-align:right; font-weight:900;">${fmt(Number(c.price || 0) * Number(c.qty || 0))}</td></tr>`).join("");
   const totalQty = receiptData.items.reduce((s, c) => s + Number(c.qty || 0), 0);
   const d = new Date(receiptData.date);
-  return `<html><head><meta charset="utf-8"><title>Bill #${receiptData.id}</title><style>@page { size: ${pageW} auto; margin: 0; } * { margin:0; padding:0; box-sizing:border-box; -webkit-print-color-adjust:exact; print-color-adjust:exact; } body { font-family: Arial; font-weight:900; width: ${bodyW}; margin: 0 auto; font-size: ${fontSize}; color:#000; background:#fff; } h1 { font-size: ${is58 ? "16px" : "20px"}; text-align:center; } .addr { text-align:center; font-size: ${is58 ? "9px" : "11px"}; line-height:1.3; margin-top:2px; } table { width:100%; border-collapse:collapse; border:2px solid #000; margin-top:6px; table-layout:fixed; } th, td { border:2px solid #000; padding:${pad}; font-weight:900; overflow:hidden; } th { font-size: ${is58 ? "10px" : "13px"}; } th:nth-child(1), td:nth-child(1) { width:36%; } th:nth-child(2), td:nth-child(2) { width:12%; } th:nth-child(3), td:nth-child(3) { width:24%; } th:nth-child(4), td:nth-child(4) { width:28%; } .thanks { text-align:center; margin-top:10px; }</style></head><body><h1>${SHOP.name.toUpperCase()}</h1><div class="addr">${SHOP.address}<br/>${SHOP.owner}: ${SHOP.phone}</div><p style="margin-top:5px;">Bill #${receiptData.id} • ${d.toLocaleDateString("en-GB")} ${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</p><p>Customer: ${receiptData.type === "udhar" ? receiptData.customerName.toUpperCase() : "CASH"}${receiptData.isReprint ? " (REPRINT)" : ""}</p><table><tr><th style="text-align:left">Item</th><th>Qty</th><th style="text-align:right">Price</th><th style="text-align:right">${amtLabel}</th></tr>${itemsHtml}</table><table><tr><td>Sub Total</td><td style="text-align:right">${fmt(receiptData.total)}</td></tr><tr><td><b>Grand Total</b></td><td style="text-align:right"><b>${fmt(receiptData.total)}</b></td></tr><tr><td>Payment</td><td style="text-align:right">${receiptData.type === "cash" ? fmt(receiptData.cash) : "0"}</td></tr><tr><td>Change</td><td style="text-align:right">${receiptData.type === "cash" ? fmt(receiptData.change) : "0"}</td></tr></table><p style="margin-top:5px;">Items: ${totalQty} pcs</p><div class="thanks">THANK YOU<br/>FOR YOUR KIND VISIT.</div></body></html>`;
+  return `<html><head><meta charset="utf-8"><title>Bill #${receiptData.id}</title><style>@page { size: ${pageW} auto; margin: 0; } * { margin:0; padding:0; box-sizing:border-box; -webkit-print-color-adjust:exact; print-color-adjust:exact; } body { font-family: Arial; font-weight:900; width: ${bodyW}; margin: 0 auto; font-size: ${fontSize}; color:#000; background:#fff; } h1 { font-size: ${is58 ? "16px" : "20px"}; text-align:center; } .addr { text-align:center; font-size: ${is58 ? "9px" : "11px"}; line-height:1.3; margin-top:2px; } table { width:100%; border-collapse:collapse; border:2px solid #000; margin-top:6px; table-layout:fixed; } th, td { border:2px solid #000; padding:${pad}; font-weight:900; overflow:hidden; } th { font-size: ${is58 ? "10px" : "13px"}; } th:nth-child(1), td:nth-child(1) { width:36%; } th:nth-child(2), td:nth-child(2) { width:12%; } th:nth-child(3), td:nth-child(3) { width:24%; } th:nth-child(4), td:nth-child(4) { width:28%; } .thanks { text-align:center; margin-top:10px; }</style></head><body><h1>${SHOP.name.toUpperCase()}</h1><div class="addr">${SHOP.address}<br/>${SHOP.owner}: ${SHOP.phone}</div><p style="margin-top:5px;">Bill #${receiptData.id} • ${d.toLocaleDateString("en-GB")} ${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</p><p>Customer: ${receiptData.customerName && receiptData.customerName !== "Walk-in Customer" ? receiptData.customerName.toUpperCase() : "CASH"}</p><table><tr><th style="text-align:left">Item</th><th>Qty</th><th style="text-align:right">Price</th><th style="text-align:right">${amtLabel}</th></tr>${itemsHtml}</table><table><tr><td>Sub Total</td><td style="text-align:right">${fmt(receiptData.total)}</td></tr><tr><td><b>Grand Total</b></td><td style="text-align:right"><b>${fmt(receiptData.total)}</b></td></tr><tr><td>Payment</td><td style="text-align:right">${receiptData.type === "cash" ? fmt(receiptData.cash) : "0"}</td></tr><tr><td>Change</td><td style="text-align:right">${receiptData.type === "cash" ? fmt(receiptData.change) : "0"}</td></tr></table><p style="margin-top:5px;">Items: ${totalQty} pcs</p><div class="thanks">THANK YOU<br/>FOR YOUR KIND VISIT.</div></body></html>`;
 }
 
   function printReceipt() {
@@ -495,15 +504,31 @@ function SalesPageInner() {
               <span className="bg-slate-900 text-white px-2 py-1 rounded text-[11px] font-bold">Print {paperSize}</span>
             </div>
             <p className="text-[11px] text-slate-400 mb-2">Scan barcode / IMEI to add - {SHOP.name}</p>
-            {saleType === "udhar" ? (
-              <div className="space-y-2 mb-2">
-                <input className="w-full bg-amber-50 border border-amber-200 px-3 py-2.5 rounded-xl text-sm outline-none" placeholder="👤 ① Naam likho" value={udharName} onChange={(e) => setUdharName(e.target.value)} list="udhar-customers" />
-                <datalist id="udhar-customers">{customers.map((c) => <option key={c.id} value={c.name}>{`${c.phone || ""} - Baqi ${c.total_udhar}`}</option>)}</datalist>
-                <input className="w-full bg-slate-50 border px-3 py-2.5 rounded-xl text-sm outline-none" placeholder="📞 ② Phone" value={udharPhone} onChange={(e) => setUdharPhone(e.target.value)} />
-                <input className="w-full bg-slate-50 border px-3 py-2.5 rounded-xl text-sm outline-none" placeholder="🪪 ③ CNIC (optional)" value={udharCnic} onChange={(e) => setUdharCnic(e.target.value)} />
-                <p className="text-[11px] text-slate-500">Udhar = poora paisa baqi • Kiston me dena hai to Qist Page se sale karo</p>
-              </div>
-            ) : (<input className="w-full bg-slate-50 border px-3 py-2.5 rounded-xl mb-2 text-sm" value="Walk-in" readOnly />)}
+            {/* ✅ NAYA — Cash + Udhar dono ke liye 1 hi Customer box — Walk-in khatam */}
+            <div className="space-y-2 mb-2">
+              <input
+                className={`w-full border px-3 py-2.5 rounded-xl text-sm outline-none ${saleType === "udhar" ? "bg-amber-50 border-amber-200" : "bg-slate-50"}`}
+                placeholder={saleType === "udhar" ? "👤 ① Naam likho * (Udhar ke liye zaroori)" : "👤 Customer Naam (optional — khaali chhoro to Walk-in)"}
+                value={udharName}
+                onChange={(e) => pickCustomer(e.target.value)}
+                list="pos-customers"
+              />
+              <datalist id="pos-customers">{customers.map((c) => <option key={c.id} value={c.name}>{`${c.phone || ""} - Baqi ${c.total_udhar}`}</option>)}</datalist>
+              {/* Naam likhte hi purane customer ka Phone auto bharne ke liye — list se select karo ya neeche Phone likho */}
+              <input className="w-full bg-slate-50 border px-3 py-2.5 rounded-xl text-sm outline-none" placeholder={saleType === "udhar" ? "📞 ② Phone * (Udhar ke liye)" : "📞 Phone (optional)"} value={udharPhone} onChange={(e) => setUdharPhone(e.target.value)} />
+              {saleType === "udhar" && (
+                <>
+                  <input className="w-full bg-slate-50 border px-3 py-2.5 rounded-xl text-sm outline-none" placeholder="🪪 ③ CNIC (optional)" value={udharCnic} onChange={(e) => setUdharCnic(e.target.value)} />
+                  <p className="text-[11px] text-slate-500">Udhar = poora paisa baqi • Kiston me dena hai to Qist Page se sale karo</p>
+                </>
+              )}
+              {saleType === "cash" && udharName.trim() && (
+                <p className="text-[11px] text-emerald-600 font-bold">✅ Bill pe naam aayega: {udharName.trim().toUpperCase()} — Khata me Udhar nahi jayega, sirf naam record hoga</p>
+              )}
+              {saleType === "cash" && !udharName.trim() && (
+                <p className="text-[11px] text-slate-400">Khaali chhoro to bill pe CASH / Walk-in aayega</p>
+              )}
+            </div>
             <div className="flex gap-2 mb-3">
               <button onClick={() => setSaleType("cash")} className={`flex-1 py-2 rounded-xl font-bold text-sm ${saleType === "cash" ? "bg-slate-900 text-white" : "bg-slate-100"}`}>Cash</button>
               <button onClick={() => setSaleType("udhar")} className={`flex-1 py-2 rounded-xl font-bold text-sm ${saleType === "udhar" ? "bg-slate-900 text-white" : "bg-slate-100"}`}>Udhar</button>
@@ -538,7 +563,7 @@ function SalesPageInner() {
                 {recent.map((s) => (
                   <div key={s.id} className="border rounded-xl overflow-hidden">
                     <div onClick={() => setExpandedSale(expandedSale === s.id ? null : s.id)} className="w-full flex justify-between items-center px-3 py-2 text-left bg-slate-50 cursor-pointer">
-                      <div><p className="font-black text-xs">Bill #{s.id} • {new Date(s.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</p><p className="text-[11px] text-slate-500">Profit {s.profit} • {s.type === "udhar" ? s.customerName : "Paid"}</p></div>
+                      <div><p className="font-black text-xs">Bill #{s.id} • {new Date(s.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</p><p className="text-[11px] text-slate-500">Profit {s.profit} • {s.type === "udhar" ? s.customerName : s.customerName !== "Walk-in" ? s.customerName : "Paid"}</p></div>
                       <div className="text-right flex items-center gap-2">
                         <div><p className="font-black text-xs">Rs {s.total}</p><p className="text-[11px] text-slate-400">{expandedSale === s.id ? "▲ Hide" : "▼ Items"}</p></div>
                         <button onClick={(e) => { e.stopPropagation(); printOldBill(s); }} disabled={printing} className="bg-slate-900 text-white px-2 py-1.5 rounded-lg text-[11px] font-bold shrink-0 disabled:opacity-50">🖨️ Print</button>
@@ -576,7 +601,7 @@ function SalesPageInner() {
               <h2 className="text-[20px] font-black text-center leading-none whitespace-nowrap">{SHOP.name.toUpperCase()}</h2>
               <p className="text-[10.5px] text-center mt-1 leading-tight whitespace-nowrap font-bold">{SHOP.address}<br />{SHOP.owner}: {SHOP.phone}</p>
               <table className="w-full border-[1.2px] border-black border-collapse mt-2 text-center table-fixed"><tbody><tr className="font-black"><td className="border-[1.2px] border-black p-1">Date</td><td className="border-[1.2px] border-black p-1">Time</td><td className="border-[1.2px] border-black p-1">Bill #</td><td className="border-[1.2px] border-black p-1">Counter</td></tr><tr><td className="border-[1.2px] border-black p-1">{new Date(receipt.date).toLocaleDateString("en-GB")}</td><td className="border-[1.2px] border-black p-1">{new Date(receipt.date).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</td><td className="border-[1.2px] border-black p-1">{receipt.id}</td><td className="border-[1.2px] border-black p-1">1</td></tr></tbody></table>
-              <p className="mt-1 font-bold">Customer: {receipt.type === "udhar" ? receipt.customerName.toUpperCase() : "CASH"}</p>
+              <p className="mt-1 font-bold">Customer: {receipt.customerName && receipt.customerName !== "Walk-in Customer" ? receipt.customerName.toUpperCase() : "CASH"}</p>
               <table className="w-full border-[1.2px] border-black border-collapse mt-1 table-fixed"><thead><tr><th className="border-[1.2px] border-black text-left p-1">Description</th><th className="border-[1.2px] border-black text-center p-1">Qty</th><th className="border-[1.2px] border-black text-right p-1">Price</th><th className="border-[1.2px] border-black text-right p-1">Amount</th></tr></thead><tbody>{receipt.items.map((c, i) => (<tr key={i}><td className="border-[1.2px] border-black p-1 uppercase truncate">{c.p.name} {imeiLabel(c.imei, c.imei2) ? `(${imeiLabel(c.imei, c.imei2)})` : ""}</td><td className="border-[1.2px] border-black p-1 text-center">{Number(c.qty || 0)}</td><td className="border-[1.2px] border-black p-1 text-right">{Number(c.price || 0).toFixed(2)}</td><td className="border-[1.2px] border-black p-1 text-right">{(Number(c.price || 0) * Number(c.qty || 0)).toFixed(2)}</td></tr>))}</tbody></table>
               <table className="w-full border-[1.2px] border-black border-t-0 border-collapse table-fixed"><tbody><tr><td className="border-[1.2px] border-black p-1 font-bold">Sub Total</td><td className="border-[1.2px] border-black p-1 text-right font-bold">{receipt.total.toFixed(2)}</td></tr><tr><td className="border-[1.2px] border-black p-1 font-black">Grand Total</td><td className="border-[1.2px] border-black p-1 text-right font-black">{receipt.total.toFixed(2)}</td></tr><tr><td className="border-[1.2px] border-black p-1 font-bold">Payment</td><td className="border-[1.2px] border-black p-1 text-right font-bold">{receipt.type === "cash" ? receipt.cash.toFixed(2) : "0.00"}</td></tr><tr><td className="border-[1.2px] border-black p-1 font-bold">Change</td><td className="border-[1.2px] border-black p-1 text-right font-bold">{receipt.type === "cash" ? receipt.change.toFixed(2) : "0.00"}</td></tr></tbody></table>
               <p className="font-black mt-1">Items : {receipt.items.reduce((s, c) => s + Number(c.qty || 0), 0)} pcs</p>

@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { getDb, createQistSale, payQist, deleteInstallment, SHOP, wusoolReasonLabel, type Installment, type Product } from "@/lib/db";
+import { getDb, createQistSale, payQist, deleteInstallment, processReturn, SHOP, WUSOOL_REASONS, wusoolReasonLabel, type Installment, type Product, type Sale, type SaleItem } from "@/lib/db";
 
 function imeiLabel(imei?: string, imei2?: string): string {
   const a = (imei || "").trim();
@@ -38,12 +38,15 @@ export default function QistPage() {
   const [qistAmount, setQistAmount] = useState("");
   const [totalQists, setTotalQists] = useState("5");
 
-  // ✅ NAYA — Tauri me confirm() kaam nahi karta, is liye 3 apne popup:
+  // ✅ Tauri me confirm() kaam nahi karta, is liye 4 apne popup:
   const [pendingSave, setPendingSave] = useState(false);
   const [pendingPay, setPendingPay] = useState<{ inst: Installment; amt: number; reason: string; detail: string; label: string } | null>(null);
   const [paying, setPaying] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<Installment | null>(null);
   const [deleting, setDeleting] = useState(false);
+  // ✅ NAYA — Qist Return:
+  const [pendingReturn, setPendingReturn] = useState<Installment | null>(null);
+  const [returning, setReturning] = useState(false);
 
   async function load() {
     const db = await getDb();
@@ -69,7 +72,6 @@ export default function QistPage() {
   const remainingCalc = Math.max(0, Number(totalPrice || 0) - Number(advance || 0));
   const autoQist = remainingCalc > 0 && totalQists ? Math.ceil(remainingCalc / Number(totalQists || 1)) : 0;
 
-  // ✅ NAYA — Qist Sale: pehle popup, YES pe asli save:
   function save() {
     if (saving) return;
     if (!customerName.trim()) return alert("Customer naam likho");
@@ -103,7 +105,6 @@ export default function QistPage() {
     finally { setSaving(false); }
   }
 
-  // ✅ NAYA — Qist Wusool: pehle popup, YES pe asli Wusool:
   function doPayQist(inst: Installment) {
     const amt = Number(payAmt[inst.id] || inst.qist_amount || 0);
     if (!amt || amt <= 0) return alert("Qist amount likho");
@@ -111,6 +112,8 @@ export default function QistPage() {
     const reason = (payReason[inst.id] || "phone").trim() || "phone";
     const detail = (payDetail[inst.id] || "").trim();
     if (reason === "other" && !detail) return alert("Other me detail likho — e.g. Charger ka paisa");
+    if (reason === "accessories" && !detail) return alert("Accessories me detail likho — Kya tha? e.g. Charger, Cover");
+    if (reason === "cash_udhar") return alert("💸 Cash Udhar ka Wusool yahan se nahi hoga — Cash Udhar wale page se karo.");
     setPendingPay({ inst, amt, reason, detail, label: wusoolReasonLabel(reason) });
   }
   async function doConfirmPayQist() {
@@ -129,7 +132,6 @@ export default function QistPage() {
     finally { setPaying(false); }
   }
 
-  // ✅ NAYA — Qist Delete: popup, YES pe delete:
   function doDeleteQist(inst: Installment) {
     if (inst.remaining > 0) return alert(`Baqi Rs ${inst.remaining} hai — pehle poora Wusool karo, phir Delete hoga`);
     setPendingDelete(inst);
@@ -144,6 +146,47 @@ export default function QistPage() {
       void load();
     } catch (e) { alert("Delete fail: " + String(e)); }
     finally { setDeleting(false); }
+  }
+
+  // ✅ NAYA — Qist Return: pehle popup, YES pe asli Return:
+  function doReturnQist(inst: Installment) {
+    if (inst.status !== "active") return alert("Sirf Active Qist ka phone Return hoga");
+    setPendingReturn(inst);
+  }
+  async function doConfirmReturnQist() {
+    if (!pendingReturn || returning) return;
+    const inst = pendingReturn;
+    setReturning(true);
+    try {
+      const db = await getDb();
+      // ✅ Qist Sale ka Bill dhoondo — pehle IMEI se, phir Customer + Model se
+      let sale: Sale | null = null;
+      if (inst.imei?.trim()) {
+        const byImei = await db.select<Sale[]>("SELECT * FROM sales WHERE customer_id=$1 AND type='qist' AND imei=$2 ORDER BY id DESC LIMIT 1", [inst.customer_id, inst.imei.trim()]);
+        if (byImei.length > 0) sale = byImei[0];
+      }
+      if (!sale) {
+        const byCust = await db.select<Sale[]>("SELECT * FROM sales WHERE customer_id=$1 AND type='qist' ORDER BY id DESC LIMIT 1", [inst.customer_id]);
+        if (byCust.length > 0) sale = byCust[0];
+      }
+      if (!sale) throw new Error("Is Qist ka Bill nahi mila — History se Return karo");
+      const items = await db.select<SaleItem[]>("SELECT * FROM sale_items WHERE sale_id=$1 ORDER BY id ASC", [sale.id]);
+      const item = items.find((x) => x.product_name === inst.phone_model) || items[0];
+      if (!item) throw new Error("Bill me item nahi mila — History se Return karo");
+
+      await processReturn({
+        saleId: sale.id, itemId: item.id,
+        productId: item.product_id ?? null, productName: item.product_name,
+        qty: 1, itemQty: item.qty, price: item.price, cost: item.cost ?? item.price,
+        saleType: "qist", customerId: inst.customer_id,
+        saleTotal: sale.total, saleProfit: sale.profit ?? 0,
+        unitFactor: 1,
+      });
+      alert(`✅ ${inst.phone_model} Return ho gaya — Stock wapis aaya • Qist + Khata kam ho gaya`);
+      setPendingReturn(null);
+      void load();
+    } catch (e) { alert("Return fail: " + String(e)); }
+    finally { setReturning(false); }
   }
 
   const today = (() => {
@@ -186,7 +229,6 @@ export default function QistPage() {
             <input className={input} placeholder="🏠 Address" value={address} onChange={(e) => setAddress(e.target.value)} />
             <input className={input} placeholder="👤 Guarantor Naam" value={guarantorName} onChange={(e) => setGuarantorName(e.target.value)} />
             <input className={input} placeholder="📞 Guarantor Phone" value={guarantorPhone} onChange={(e) => setGuarantorPhone(e.target.value)} />
-
             <div className="relative">
               <input
                 className={input}
@@ -199,13 +241,7 @@ export default function QistPage() {
               {showSuggest && suggestions.length > 0 && (
                 <div className="absolute z-20 left-0 right-0 top-full mt-1 bg-white border rounded-xl shadow-xl overflow-hidden">
                   {suggestions.map((p) => (
-                    <button
-                      key={p.id}
-                      type="button"
-                      onMouseDown={(e) => e.preventDefault()}
-                      onClick={() => pickPhone(p)}
-                      className="w-full text-left px-3 py-2.5 hover:bg-amber-50 border-b last:border-b-0"
-                    >
+                    <button key={p.id} type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => pickPhone(p)} className="w-full text-left px-3 py-2.5 hover:bg-amber-50 border-b last:border-b-0">
                       <p className="font-bold text-sm">{p.name}</p>
                       <p className="text-[11px] text-slate-500">Rs {Number(p.price).toLocaleString()} • Stock {p.stock} pcs {imeiLabel(p.imei, p.imei2) ? `• ${imeiLabel(p.imei, p.imei2)}` : "• IMEI nahi hai"}</p>
                     </button>
@@ -213,12 +249,9 @@ export default function QistPage() {
                 </div>
               )}
               {showSuggest && qModel && suggestions.length === 0 && (
-                <div className="absolute z-20 left-0 right-0 top-full mt-1 bg-white border rounded-xl shadow-xl px-3 py-2.5 text-xs font-bold text-red-600">
-                  ⚠️ Ye phone Stock me nahi hai — pehle Products me add karo
-                </div>
+                <div className="absolute z-20 left-0 right-0 top-full mt-1 bg-white border rounded-xl shadow-xl px-3 py-2.5 text-xs font-bold text-red-600">⚠️ Ye phone Stock me nahi hai — pehle Products me add karo</div>
               )}
             </div>
-
             <div className="grid grid-cols-2 gap-3">
               <input className={`${input} font-mono`} placeholder="IMEI 1 — phone select karte hi khud aa jayega" value={imei} onChange={(e) => setImei(e.target.value)} />
               <input className={`${input} font-mono`} placeholder="IMEI 2 — Dual SIM wale me, Single SIM me khaali chhoro" value={imei2} onChange={(e) => setImei2(e.target.value)} />
@@ -274,13 +307,15 @@ export default function QistPage() {
                     <input type="number" className="flex-1 bg-slate-50 border px-3 py-2.5 rounded-xl text-sm outline-none" placeholder={`Qist Amount — ${i.qist_amount}`} value={payAmt[i.id] || ""} onChange={(e) => setPayAmt((m) => ({ ...m, [i.id]: e.target.value }))} />
                     <button onClick={() => doPayQist(i)} className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm">💰 Qist Wusool</button>
                   </div>
-                  <select
-                    value={reasonVal}
-                    onChange={(e) => setPayReason((m) => ({ ...m, [i.id]: e.target.value }))}
-                    className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm font-bold outline-none"
-                  >
-                    <option value="phone">📱 Phone - Qist / Udhar</option>
+                  <select value={reasonVal} onChange={(e) => setPayReason((m) => ({ ...m, [i.id]: e.target.value }))} className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm font-bold outline-none">
+                    <option value="">⚠️ Reason Select Karo — Ye paisa kis cheez ka hai?</option>
+                    {WUSOOL_REASONS.filter((r) => r.value !== "cash_udhar").map((r) => (<option key={r.value} value={r.value}>{r.label}</option>))}
                   </select>
+                  {(reasonVal === "other" || reasonVal === "accessories") && (
+                    <input value={payDetail[i.id] || ""} onChange={(e) => setPayDetail((m) => ({ ...m, [i.id]: e.target.value }))} placeholder={reasonVal === "accessories" ? "🎧 Kya tha? e.g. Charger, Cover" : "📝 Detail likho — e.g. Charger ka paisa"} className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" />
+                  )}
+                  {/* ✅ NAYA — Qist Phone Return */}
+                  <button onClick={() => doReturnQist(i)} className="w-full bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 py-2.5 rounded-xl font-bold text-sm">↩️ Phone Return Karo — Stock Wapis Aayega</button>
                 </div>
               )}
               {i.remaining === 0 && (
@@ -298,7 +333,6 @@ export default function QistPage() {
         )}
       </div>
 
-      {/* ✅ NAYA — Qist Sale Confirm Popup */}
       {pendingSave && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
           <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
@@ -313,7 +347,6 @@ export default function QistPage() {
         </div>
       )}
 
-      {/* ✅ NAYA — Qist Wusool Confirm Popup */}
       {pendingPay && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
           <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
@@ -328,7 +361,6 @@ export default function QistPage() {
         </div>
       )}
 
-      {/* ✅ NAYA — Qist Delete Confirm Popup */}
       {pendingDelete && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
           <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
@@ -338,6 +370,21 @@ export default function QistPage() {
             <div className="flex gap-2 mt-4">
               <button onClick={() => setPendingDelete(null)} disabled={deleting} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
               <button onClick={() => void doConfirmDeleteQist()} disabled={deleting} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{deleting ? "⏳ Deleting..." : "🗑️ Haan, Delete Karo"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ✅ NAYA — Qist Return Confirm Popup */}
+      {pendingReturn && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
+            <p className="text-4xl text-center">↩️</p>
+            <p className="font-black text-center mt-2 text-lg">{pendingReturn.phone_model} Return karna hai?</p>
+            <p className="text-slate-500 text-sm text-center mt-1">Customer: {pendingReturn.customer_name}<br />{imeiLabel(pendingReturn.imei, pendingReturn.imei2)}<br />Stock wapis aayega • Qist + Khata kam hoga<br />Advance / pehli Qistein wapis deni hongi — apne hisaab se de do</p>
+            <div className="flex gap-2 mt-4">
+              <button onClick={() => setPendingReturn(null)} disabled={returning} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
+              <button onClick={() => void doConfirmReturnQist()} disabled={returning} className="flex-1 bg-blue-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{returning ? "⏳ Returning..." : "✅ Haan, Return Karo"}</button>
             </div>
           </div>
         </div>

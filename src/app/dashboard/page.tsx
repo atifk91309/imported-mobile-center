@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { getDb, checkpointDb, restoreBackup, getMobileDashboard, type Product, type Customer, type Sale } from "@/lib/db";
+import { getDb, checkpointDb, restoreBackup, getBackupData, getMobileDashboard, type Product, type Customer, type Sale } from "@/lib/db";
 import { invoke } from "@tauri-apps/api/core";
 import Link from "next/link";
 
@@ -133,6 +133,8 @@ export default function Dashboard() {
       list.push({
         ...sale,
         items,
+        // ✅ NAYA — Cash pe bhi agar naam hai to naam dikhao, warna Walk-in
+        // Pehle yahan Cash pe hamesha "Paid" aata tha
         customerName: sale.customer_id
           ? customers.find((x) => x.id === sale.customer_id)?.name ?? "Unknown"
           : "Walk-in",
@@ -182,16 +184,15 @@ export default function Dashboard() {
   async function exportBackupJSON() {
     try {
       await checkpointDb();
-      const db = await getDb();
-      const products = await db.select("SELECT * FROM products ORDER BY id");
-      const customers = await db.select("SELECT * FROM customers ORDER BY id");
-      const sales = await db.select("SELECT * FROM sales ORDER BY id");
-      const sale_items = await db.select("SELECT * FROM sale_items ORDER BY id");
-      const khata = await db.select("SELECT * FROM khata ORDER BY id");
-      const installments = await db.select("SELECT * FROM installments ORDER BY id").catch(() => []);
-      const my_debts = await db.select("SELECT * FROM my_debts ORDER BY id").catch(() => []);
-      const debt_payments = await db.select("SELECT * FROM debt_payments ORDER BY id").catch(() => []);
-      const backup = { app: "IMPORTED Mobile Center", version: 2, exportedAt: new Date().toISOString(), products, customers, sales, sale_items, khata, installments, my_debts, debt_payments };
+      // ✅ NAYA — getBackupData() use karo, taake product_movements (History) bhi Backup me aaye
+      // Pehle yahan 9 alag select the aur History bhool gayi thi
+      const data = await getBackupData();
+      const backup = {
+        app: "IMPORTED Mobile Center",
+        version: 3,
+        exportedAt: new Date().toISOString(),
+        ...data,
+      };
       const blob = new Blob([JSON.stringify(backup, null, 2)], { type: "application/json" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement("a");
@@ -199,7 +200,7 @@ export default function Dashboard() {
       a.download = `imported-mobile-center-backup-${new Date().toISOString().slice(0, 10)}.json`;
       a.click();
       URL.revokeObjectURL(url);
-      markBackupDone("JSON Backup Download ho gaya");
+      markBackupDone("JSON Backup Download ho gaya — History samet");
     } catch (err) { alert("Backup failed: " + String(err)); }
   }
 
@@ -292,7 +293,7 @@ export default function Dashboard() {
         <div>
           <h3 className="font-black text-lg">💾 Data Backup — Safe Rakho</h3>
           <p className="text-slate-400 text-sm mt-1">Har hafte Backup le lo — PC kharab / Windows dobara ho to bhi data wapis aa jayega</p>
-          <p className="text-emerald-400 text-xs font-bold mt-1">Backup me: Products + Customers + Sales + Khata + Qist + Mera Qarz — Sab kuch {lastBackup ? `• Last Backup: ${lastBackup}` : ""}</p>
+          <p className="text-emerald-400 text-xs font-bold mt-1">Backup me: Products + Customers + Sales + Khata + Qist + Mera Qarz + Product History — Sab kuch {lastBackup ? `• Last Backup: ${lastBackup}` : ""}</p>
           {backupMsg && <p className="text-emerald-400 font-bold text-sm mt-1">{backupMsg}</p>}
         </div>
         <div className="flex gap-2 shrink-0 flex-wrap">
@@ -359,7 +360,7 @@ export default function Dashboard() {
             {recent.map((sale) => (
               <div key={sale.id} className="border rounded-xl overflow-hidden">
                 <button onClick={() => setExpandedSale(expandedSale === sale.id ? null : sale.id)} className="w-full flex justify-between px-3 py-2 bg-slate-50 text-left">
-                  <div><p className="font-black text-xs">Bill #{sale.id} • {new Date(sale.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</p><p className="text-[11px] text-slate-500">Profit {sale.profit ?? 0} • {sale.type === "udhar" ? sale.customerName : "Paid"}</p></div>
+                  <div><p className="font-black text-xs">Bill #{sale.id} • {new Date(sale.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</p><p className="text-[11px] text-slate-500">Profit {sale.profit ?? 0} • {sale.customerName !== "Walk-in" ? sale.customerName : sale.type === "udhar" ? sale.customerName : "Paid"}</p></div>
                   <div className="text-right"><p className="font-black text-xs">Rs {sale.total}</p><p className="text-[11px] text-slate-400">{expandedSale === sale.id ? "▲ Hide" : "▼ Items"}</p></div>
                 </button>
                 {expandedSale === sale.id && (
