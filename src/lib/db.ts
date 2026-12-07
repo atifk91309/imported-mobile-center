@@ -672,7 +672,9 @@ export async function createQistSale(args: {
           [saleId, product.id, args.phoneModel, args.totalPrice, product.cost || 0, args.imei || "", imei2Val]
         );
         await db.execute(
-        "UPDATE product_movements SET bill_no = $1, note = $2 WHERE product_id = $3 AND source = 'Qist Sale' AND bill_no = '' ORDER BY id DESC LIMIT 1",
+        `UPDATE product_movements SET bill_no = $1, note = $2 WHERE id = (
+          SELECT MAX(id) FROM product_movements WHERE product_id = $3 AND source = 'Qist Sale' AND bill_no = ''
+        )`,
         [String(saleId), `Qist Sale - Bill #${saleId} - IMEI ${args.imei}`, product.id]
       );
       }
