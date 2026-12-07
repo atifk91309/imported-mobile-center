@@ -1,10 +1,10 @@
 "use client";
 import { useEffect, useState } from "react";
-import { getDb, addMyDebt, payMyDebt, SHOP, WUSOOL_REASONS, wusoolReasonLabel, type MyDebt } from "@/lib/db";
+import { getDb, addMyDebt, payMyDebt, updateMyDebt, deleteMyDebt, deleteDebtPayment, updateDebtPayment, SHOP, WUSOOL_REASONS, wusoolReasonLabel, type MyDebt } from "@/lib/db";
+import { openUrl } from "@tauri-apps/plugin-opener";
 
 type DebtWithPayments = MyDebt & { payments: { id: number; amount: number; note: string; created_at: string }[] };
 
-// ✅ CHECKED + FIXED — Time 12-hour me: 09:13:47 PM (24-hour nahi: 21:13:47)
 function fmtDT(d: string): string {
   const dt = new Date(d);
   if (isNaN(dt.getTime())) return d;
@@ -13,6 +13,36 @@ function fmtDT(d: string): string {
     hour: "2-digit", minute: "2-digit", second: "2-digit",
     hour12: true,
   });
+}
+
+function waNumber(phone?: string): string {
+  let p = (phone || "").replace(/\D/g, "");
+  if (!p) return "";
+  if (p.startsWith("0")) p = "92" + p.slice(1);
+  if (p.length === 10) return "92" + p;
+  return p;
+}
+
+async function shareMyQarzWhatsApp(d: DebtWithPayments) {
+  const num = waNumber(d.phone);
+  if (!num) return alert("Is bande ka Phone number nahi hai");
+  const msg =
+`Assalam-o-Alaikum ${d.person_name} — ${SHOP.name}
+💸 Mera Qarz Hisab:
+
+Wajah: ${d.reason}
+Total Dena Tha: Rs ${d.total_amount.toLocaleString()}
+De Diya: Rs ${d.paid_amount.toLocaleString()}
+*Abhi Baqi Dena Hai: Rs ${d.remaining.toLocaleString()}*
+${d.due_date ? `Due Date: ${d.due_date}` : ""}
+${d.status === "clear" ? `✅ Qarz Clear ho gaya — Shukriya!` : `InshaAllah jald de dunga.`}
+
+Shukriya — ${SHOP.owner} (${SHOP.phone})`;
+  try {
+    await openUrl(`https://wa.me/${num}?text=${encodeURIComponent(msg)}`);
+  } catch (e) {
+    alert("WhatsApp nahi khula: " + String(e));
+  }
 }
 
 export default function MyDebtsPage() {
@@ -33,10 +63,23 @@ export default function MyDebtsPage() {
   const [totalAmount, setTotalAmount] = useState("");
   const [dueDate, setDueDate] = useState("");
 
-  // ✅ NAYA — Tauri me confirm() kaam nahi karta, is liye 2 apne popup:
   const [pendingSave, setPendingSave] = useState(false);
   const [pendingPay, setPendingPay] = useState<{ d: MyDebt; amt: number; note: string; label: string } | null>(null);
   const [paying, setPaying] = useState(false);
+
+  // ✅ UPDATE — Edit / Delete states
+  const [editingDebt, setEditingDebt] = useState<number | null>(null);
+  const [editDebtAmount, setEditDebtAmount] = useState("");
+  const [editDebtReason, setEditDebtReason] = useState("");
+  const [savingDebtEdit, setSavingDebtEdit] = useState(false);
+  const [pendingDeleteDebt, setPendingDeleteDebt] = useState<{ id: number; name: string; amount: number } | null>(null);
+  const [deletingDebt, setDeletingDebt] = useState(false);
+  const [editingPayment, setEditingPayment] = useState<number | null>(null);
+  const [editPayAmount, setEditPayAmount] = useState("");
+  const [editPayNote, setEditPayNote] = useState("");
+  const [savingPayEdit, setSavingPayEdit] = useState(false);
+  const [pendingDeletePayment, setPendingDeletePayment] = useState<{ id: number; amount: number } | null>(null);
+  const [deletingPayment, setDeletingPayment] = useState(false);
 
   async function load() {
     const db = await getDb();
@@ -47,7 +90,6 @@ export default function MyDebtsPage() {
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); }, []);
 
-  // ✅ NAYA — Qarz Save: pehle popup, YES pe asli save:
   function save() {
     if (saving) return;
     if (!personName.trim()) return alert("Naam likho — kisko dena hai?");
@@ -69,7 +111,6 @@ export default function MyDebtsPage() {
     finally { setSaving(false); }
   }
 
-  // ✅ NAYA — Qarz Payment: pehle popup, YES pe asli payment:
   function doPay(d: MyDebt) {
     const amt = Number(payAmt[d.id] || 0);
     if (!amt || amt <= 0) return alert("Amount likho");
@@ -97,6 +138,45 @@ export default function MyDebtsPage() {
       void load();
     } catch (e) { alert("Fail: " + String(e)); }
     finally { setPaying(false); }
+  }
+
+  // ✅ UPDATE — Qarz Edit / Delete
+  async function doSaveDebtEdit(id: number) {
+    if (savingDebtEdit) return;
+    if (!editDebtAmount || Number(editDebtAmount) <= 0) return alert("Sahi amount likho");
+    if (!editDebtReason.trim()) return alert("Wajah likho");
+    setSavingDebtEdit(true);
+    try { await updateMyDebt(id, Number(editDebtAmount), editDebtReason); setEditingDebt(null); alert("✅ Qarz Edit ho gaya"); void load(); }
+    catch (e) { alert("Fail: " + String(e)); }
+    finally { setSavingDebtEdit(false); }
+  }
+  function doDeleteDebt(d: MyDebt) {
+    if (d.paid_amount > 0) return alert("⛔ Pehle iski Payment entries delete karo, phir Qarz delete hoga");
+    setPendingDeleteDebt({ id: d.id, name: d.person_name, amount: d.total_amount });
+  }
+  async function doConfirmDeleteDebt() {
+    if (!pendingDeleteDebt || deletingDebt) return;
+    setDeletingDebt(true);
+    try { await deleteMyDebt(pendingDeleteDebt.id); setPendingDeleteDebt(null); alert("✅ Qarz delete ho gaya"); void load(); }
+    catch (e) { alert("Fail: " + String(e)); }
+    finally { setDeletingDebt(false); }
+  }
+
+  // ✅ UPDATE — Payment Edit / Delete
+  async function doSavePayEdit(id: number) {
+    if (savingPayEdit) return;
+    if (!editPayAmount || Number(editPayAmount) <= 0) return alert("Sahi amount likho");
+    setSavingPayEdit(true);
+    try { await updateDebtPayment(id, Number(editPayAmount), editPayNote); setEditingPayment(null); alert("✅ Payment Edit ho gayi"); void load(); }
+    catch (e) { alert("Fail: " + String(e)); }
+    finally { setSavingPayEdit(false); }
+  }
+  async function doConfirmDeletePayment() {
+    if (!pendingDeletePayment || deletingPayment) return;
+    setDeletingPayment(true);
+    try { await deleteDebtPayment(pendingDeletePayment.id); setPendingDeletePayment(null); alert("✅ Payment delete ho gayi"); void load(); }
+    catch (e) { alert("Fail: " + String(e)); }
+    finally { setDeletingPayment(false); }
   }
 
   const q = search.trim().toLowerCase();
@@ -162,12 +242,38 @@ export default function MyDebtsPage() {
             </div>
             {expanded === d.id && (
               <div className="px-5 pb-4 border-t pt-3">
+                {/* ✅ UPDATE — Main Qarz Edit / Delete */}
+                <div className="flex gap-2 mb-3">
+                  <button onClick={() => { setEditingDebt(d.id); setEditDebtAmount(String(d.total_amount)); setEditDebtReason(d.reason); }} className="bg-white border px-3 py-1.5 rounded-lg text-xs font-bold">✏️ Qarz Edit Karo</button>
+                  <button onClick={() => doDeleteDebt(d)} className="bg-white border border-red-200 text-red-600 px-3 py-1.5 rounded-lg text-xs font-bold">🗑️ Qarz Delete Karo</button>
+                </div>
+                {editingDebt === d.id && (
+                  <div className="flex gap-1 mb-3 bg-slate-50 border rounded-lg p-2">
+                    <input type="number" value={editDebtAmount} onChange={(e) => setEditDebtAmount(e.target.value)} className="w-28 bg-white border px-2 py-1.5 rounded text-xs font-bold outline-none" placeholder="Total" />
+                    <input value={editDebtReason} onChange={(e) => setEditDebtReason(e.target.value)} placeholder="Wajah" className="flex-1 bg-white border px-2 py-1.5 rounded text-xs outline-none" />
+                    <button onClick={() => void doSaveDebtEdit(d.id)} disabled={savingDebtEdit} className="bg-blue-600 text-white px-3 py-1.5 rounded text-xs font-bold disabled:opacity-50">{savingDebtEdit ? "..." : "Save"}</button>
+                    <button onClick={() => setEditingDebt(null)} className="bg-white border px-2 py-1.5 rounded text-xs">Cancel</button>
+                  </div>
+                )}
                 {d.payments.length > 0 && (
                   <div className="space-y-1 mb-3">
                     {d.payments.map((p) => (
-                      <div key={p.id} className="flex justify-between text-sm bg-emerald-50 rounded-lg px-3 py-2">
-                        <span className="text-emerald-700 font-bold">Rs {p.amount.toLocaleString()} diya • {p.note === "Payment diya" ? "📒 Purana - Reason nahi likha tha" : p.note}</span>
-                        <span className="text-xs text-slate-500">{fmtDT(p.created_at)}</span>
+                      <div key={p.id}>
+                        <div className="flex justify-between text-sm bg-emerald-50 rounded-lg px-3 py-2">
+                          <span className="text-emerald-700 font-bold">Rs {p.amount.toLocaleString()} diya • {p.note === "Payment diya" ? "📒 Purana - Reason nahi likha tha" : p.note}</span>
+                          <span className="text-xs text-slate-500 flex items-center gap-1">{fmtDT(p.created_at)}
+                            <button onClick={() => { setEditingPayment(p.id); setEditPayAmount(String(p.amount)); setEditPayNote(p.note); }} className="bg-white border px-2 py-0.5 rounded text-[10px] font-bold ml-1">✏️</button>
+                            <button onClick={() => setPendingDeletePayment({ id: p.id, amount: p.amount })} className="bg-white border border-red-200 text-red-600 px-2 py-0.5 rounded text-[10px] font-bold">🗑️</button>
+                          </span>
+                        </div>
+                        {editingPayment === p.id && (
+                          <div className="flex gap-1 mt-1 bg-white border rounded-lg p-2">
+                            <input type="number" value={editPayAmount} onChange={(e) => setEditPayAmount(e.target.value)} className="w-24 bg-slate-50 border px-2 py-1.5 rounded text-xs font-bold outline-none" />
+                            <input value={editPayNote} onChange={(e) => setEditPayNote(e.target.value)} placeholder="Note" className="flex-1 bg-slate-50 border px-2 py-1.5 rounded text-xs outline-none" />
+                            <button onClick={() => void doSavePayEdit(p.id)} disabled={savingPayEdit} className="bg-blue-600 text-white px-3 py-1.5 rounded text-xs font-bold disabled:opacity-50">{savingPayEdit ? "..." : "Save"}</button>
+                            <button onClick={() => setEditingPayment(null)} className="bg-white border px-2 py-1.5 rounded text-xs">Cancel</button>
+                          </div>
+                        )}
                       </div>
                     ))}
                   </div>
@@ -177,6 +283,7 @@ export default function MyDebtsPage() {
                     <div className="flex gap-2">
                       <input type="number" className="flex-1 bg-slate-50 border px-3 py-2.5 rounded-xl text-sm outline-none" placeholder={`Kitna dena hai? Baqi Rs ${d.remaining}`} value={payAmt[d.id] || ""} onChange={(e) => setPayAmt((m) => ({ ...m, [d.id]: e.target.value }))} />
                       <button onClick={() => doPay(d)} className="bg-red-600 hover:bg-red-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm">💸 Paisa De Diya</button>
+                      <button onClick={() => void shareMyQarzWhatsApp(d)} disabled={!waNumber(d.phone)} className="bg-emerald-600 text-white px-4 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">💬 WhatsApp</button>
                     </div>
                     <select
                       value={payReason[d.id] || ""}
@@ -210,7 +317,6 @@ export default function MyDebtsPage() {
         )}
       </div>
 
-      {/* ✅ NAYA — Qarz Save Confirm Popup */}
       {pendingSave && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
           <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
@@ -225,7 +331,6 @@ export default function MyDebtsPage() {
         </div>
       )}
 
-      {/* ✅ NAYA — Qarz Payment Confirm Popup */}
       {pendingPay && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
           <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
@@ -235,6 +340,36 @@ export default function MyDebtsPage() {
             <div className="flex gap-2 mt-4">
               <button onClick={() => setPendingPay(null)} disabled={paying} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
               <button onClick={() => void doConfirmPay()} disabled={paying} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{paying ? "⏳ Saving..." : "✅ Haan, De Diya"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ✅ UPDATE — Qarz Delete Popup */}
+      {pendingDeleteDebt && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
+            <p className="text-4xl text-center">🗑️</p>
+            <p className="font-black text-center mt-2 text-lg">{pendingDeleteDebt.name} ka Qarz delete karna hai?</p>
+            <p className="text-slate-500 text-sm text-center mt-1">Rs {pendingDeleteDebt.amount} • Ye wapas nahi aayega</p>
+            <div className="flex gap-2 mt-4">
+              <button onClick={() => setPendingDeleteDebt(null)} disabled={deletingDebt} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
+              <button onClick={() => void doConfirmDeleteDebt()} disabled={deletingDebt} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{deletingDebt ? "⏳ Deleting..." : "🗑️ Haan, Delete Karo"}</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ✅ UPDATE — Payment Delete Popup */}
+      {pendingDeletePayment && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
+            <p className="text-4xl text-center">🗑️</p>
+            <p className="font-black text-center mt-2 text-lg">Ye Payment delete karni hai?</p>
+            <p className="text-slate-500 text-sm text-center mt-1">Rs {pendingDeletePayment.amount} • Baqi hisaab auto theek ho jayega</p>
+            <div className="flex gap-2 mt-4">
+              <button onClick={() => setPendingDeletePayment(null)} disabled={deletingPayment} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
+              <button onClick={() => void doConfirmDeletePayment()} disabled={deletingPayment} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{deletingPayment ? "⏳ Deleting..." : "🗑️ Haan, Delete Karo"}</button>
             </div>
           </div>
         </div>

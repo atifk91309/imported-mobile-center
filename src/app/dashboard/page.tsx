@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { getDb, checkpointDb, restoreBackup, getBackupData, getMobileDashboard, type Product, type Customer, type Sale } from "@/lib/db";
+import { getDb, checkpointDb, restoreBackup, getBackupData, getMobileDashboard, getPhoneVsAccessoriesSale, type Product, type Customer, type Sale } from "@/lib/db";
 import { invoke } from "@tauri-apps/api/core";
 import Link from "next/link";
 
@@ -9,6 +9,7 @@ type ItemRow = { sale_id: number; product_name: string; qty: number; price: numb
 type RecentSale = Sale & { items: ItemRow[]; customerName: string };
 type TopItem = { name: string; qty: number; baseQty: number; total: number; base_unit: string };
 type Period = "today" | "weekly" | "monthly" | "all";
+type SalePeriod = "today" | "week" | "month" | "year";
 
 function imeiLabel(imei?: string, imei2?: string): string {
   const a = (imei || "").trim();
@@ -30,7 +31,11 @@ export default function Dashboard() {
   const [lastBackup, setLastBackup] = useState("");
   const [backupBusy, setBackupBusy] = useState(false);
 
-  // ✅ Header date — useMemo me, taake render me new Date() ka error na aaye:
+  // ✅ UPDATE — Phone vs Accessories Sale
+  const [salePeriod, setSalePeriod] = useState<SalePeriod>("today");
+  const [phoneSale, setPhoneSale] = useState({ sale: 0, profit: 0, bills: 0, qty: 0 });
+  const [accSale, setAccSale] = useState({ sale: 0, profit: 0, bills: 0, qty: 0 });
+
   const todayLabel = useMemo(
     () => new Date().toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" }),
     []
@@ -38,7 +43,6 @@ export default function Dashboard() {
 
   async function load() {
     const db = await getDb();
-
     const stats = await db.select<{
       products: number; stockValue: number; stockSellValue: number;
       todaySale: number; todayProfit: number; todayBills: number;
@@ -72,10 +76,7 @@ export default function Dashboard() {
         (SELECT COALESCE(SUM(cost * MAX(stock, 0)), 0) FROM products WHERE LOWER(TRIM(COALESCE(category,''))) = 'accessories') as accBuy,
         (SELECT COALESCE(SUM(price * MAX(stock, 0)), 0) FROM products WHERE LOWER(TRIM(COALESCE(category,''))) = 'accessories') as accSell
     `);
-
     const row = stats[0];
-
-    // ✅ Cash Baqi alag — sirf Cash wali entries se:
     const cashRow = await db.select<{ cashBaqi: number }[]>(`
       SELECT COALESCE(SUM(CASE WHEN type='udhar' THEN amount ELSE 0 END),0)
            - COALESCE(SUM(CASE WHEN type='paid' THEN amount ELSE 0 END),0) as cashBaqi
@@ -83,7 +84,6 @@ export default function Dashboard() {
     `);
     const cashBaqi = Math.max(0, cashRow[0]?.cashBaqi ?? 0);
     const khataBaqi = Math.max(0, row.udhar - cashBaqi);
-
     const mobile = await getMobileDashboard().catch(() => ({ lenaHai: row.udhar, denaHai: 0, asalBachat: row.udhar, todayQistDue: 0, lateQist: 0, todaySale: row.todaySale }));
     setS({
       products: row.products,
@@ -115,11 +115,9 @@ export default function Dashboard() {
       accBuy: row.accBuy,
       accSell: row.accSell,
     });
-
     setLow(await db.select<Product[]>(
       "SELECT * FROM products WHERE stock <= 5 ORDER BY stock ASC LIMIT 5"
     ));
-
     const customers = await db.select<Customer[]>("SELECT id, name FROM customers");
     const rows = await db.select<Sale[]>(
       "SELECT * FROM sales WHERE date(created_at) = date('now','localtime') ORDER BY id DESC LIMIT 10"
@@ -133,8 +131,6 @@ export default function Dashboard() {
       list.push({
         ...sale,
         items,
-        // ✅ NAYA — Cash pe bhi agar naam hai to naam dikhao, warna Walk-in
-        // Pehle yahan Cash pe hamesha "Paid" aata tha
         customerName: sale.customer_id
           ? customers.find((x) => x.id === sale.customer_id)?.name ?? "Unknown"
           : "Walk-in",
@@ -184,8 +180,6 @@ export default function Dashboard() {
   async function exportBackupJSON() {
     try {
       await checkpointDb();
-      // ✅ NAYA — getBackupData() use karo, taake product_movements (History) bhi Backup me aaye
-      // Pehle yahan 9 alag select the aur History bhool gayi thi
       const data = await getBackupData();
       const backup = {
         app: "IMPORTED Mobile Center",
@@ -228,6 +222,14 @@ export default function Dashboard() {
     void loadTop(topPeriod);
   }, [topPeriod]);
 
+  // ✅ UPDATE — Phone vs Accessories Sale load, period badalte hi
+  useEffect(() => { 
+    void getPhoneVsAccessoriesSale(salePeriod).then((r) => {
+      setPhoneSale(r.phone);
+      setAccSale(r.accessories);
+    }).catch(() => {});
+  }, [salePeriod]);
+
   const card = "bg-white p-5 rounded-2xl border shadow-sm";
   const cards = [
     { label: "Today Sale", value: `Rs ${s.todaySale.toLocaleString()}`, sub: `${s.todayBills} bills today`, icon: "💰", color: "text-emerald-600 bg-emerald-50" },
@@ -244,6 +246,8 @@ export default function Dashboard() {
     { label: "Low Stock Alert", value: `${s.lowStock} items`, sub: "Stock 5 or less", icon: "⚠️", color: "text-amber-600 bg-amber-50" },
   ];
   const pill = (active: boolean) => `px-3 py-1 rounded-full text-xs font-bold ${active ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600"}`;
+  const salePill = (active: boolean) => `px-3 py-1 rounded-full text-xs font-bold ${active ? "bg-slate-900 text-white" : "bg-white text-slate-600"}`;
+  const salePeriodLabel = salePeriod === "today" ? "Aaj" : salePeriod === "week" ? "Is Haftay" : salePeriod === "month" ? "Is Mahinay" : "Is Saal";
 
   const yearSaleCost = Math.max(0, s.yearSale - s.yearProfit);
   const saleProfitPct = s.yearSale > 0 ? Math.round((s.yearProfit / s.yearSale) * 100) : 0;
@@ -287,6 +291,31 @@ export default function Dashboard() {
           </div>
           <span className="text-5xl">🎧</span>
         </Link>
+      </div>
+
+      {/* ✅ UPDATE — Phone vs Accessories Selling Cards */}
+      <div className="flex justify-between items-center mt-6 mb-2 flex-wrap gap-2">
+        <h2 className="font-black text-lg">📊 Phone vs Accessories Sale</h2>
+        <div className="flex gap-1 bg-slate-100 p-1 rounded-full">
+          <button onClick={() => setSalePeriod("today")} className={salePill(salePeriod === "today")}>Aaj</button>
+          <button onClick={() => setSalePeriod("week")} className={salePill(salePeriod === "week")}>Is Haftay</button>
+          <button onClick={() => setSalePeriod("month")} className={salePill(salePeriod === "month")}>Is Mahinay</button>
+          <button onClick={() => setSalePeriod("year")} className={salePill(salePeriod === "year")}>Is Saal</button>
+        </div>
+      </div>
+      <div className="grid grid-cols-2 gap-4">
+        <div className="bg-blue-600 text-white rounded-2xl p-5">
+          <p className="text-sm opacity-80">📱 Phone Selling — {salePeriodLabel}</p>
+          <p className="text-3xl font-black mt-1">Rs {phoneSale.sale.toLocaleString()}</p>
+          <p className="text-xs mt-1 opacity-90">{phoneSale.bills} bills • {phoneSale.qty} pcs beche</p>
+          <p className="text-xs font-bold mt-2 bg-white/20 inline-block px-2 py-1 rounded">Profit Rs {phoneSale.profit.toLocaleString()}</p>
+        </div>
+        <div className="bg-orange-500 text-white rounded-2xl p-5">
+          <p className="text-sm opacity-80">🎧 Accessories Selling — {salePeriodLabel}</p>
+          <p className="text-3xl font-black mt-1">Rs {accSale.sale.toLocaleString()}</p>
+          <p className="text-xs mt-1 opacity-90">{accSale.bills} bills • {accSale.qty} pcs beche</p>
+          <p className="text-xs font-bold mt-2 bg-white/20 inline-block px-2 py-1 rounded">Profit Rs {accSale.profit.toLocaleString()}</p>
+        </div>
       </div>
 
       <div className="bg-slate-900 text-white p-5 rounded-2xl mt-4 flex justify-between items-center gap-4 flex-wrap">

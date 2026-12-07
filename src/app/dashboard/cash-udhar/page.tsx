@@ -1,7 +1,7 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { getDb, addCashUdhar, addKhataPayment, deleteKhataEntry, updateKhataEntry, CASH_UDHAR_REASONS, type Customer, type KhataEntry } from "@/lib/db";
-
+import { getDb, addCashUdhar, addKhataPayment, deleteKhataEntry, updateKhataEntry, CASH_UDHAR_REASONS, SHOP, type Customer, type KhataEntry } from "@/lib/db";
+import { openUrl } from "@tauri-apps/plugin-opener";
 type Period = "today" | "week" | "month" | "year" | "all";
 
 function localDate(d = new Date()) {
@@ -20,6 +20,36 @@ function fmtDT(d: string): string {
   });
 }
 
+// ✅ WhatsApp Share — 03xx -> 92 3xx
+function waNumber(phone?: string): string {
+  let p = (phone || "").replace(/\D/g, "");
+  if (!p) return "";
+  if (p.startsWith("0")) p = "92" + p.slice(1);
+  if (p.length === 10) return "92" + p;
+  return p;
+}
+
+async function shareCashUdharWhatsApp(c: CashCust) {
+  const num = waNumber(c.phone);
+  if (!num) return alert("Is bande ka Phone number nahi hai");
+  const lastDiya = c.entries.find((k) => k.type === "udhar");
+  const reasonText = lastDiya?.note ? `\nReason: ${lastDiya.note}` : "";
+  const msg =
+`Assalam-o-Alaikum ${c.name} — ${SHOP.name}
+💸 Cash Udhar Hisab:${reasonText}
+
+Total Diya: Rs ${c.given.toLocaleString()}
+Total Wusool: Rs ${c.wusool.toLocaleString()}
+*Cash Baqi: Rs ${c.baqi.toLocaleString()}*
+
+Shukriya — ${SHOP.owner} (${SHOP.phone})`;
+  try {
+    await openUrl(`https://wa.me/${num}?text=${encodeURIComponent(msg)}`);
+  } catch (e) {
+    alert("WhatsApp nahi khula: " + String(e));
+  }
+}
+
 type CashCust = Customer & {
   given: number;
   wusool: number;
@@ -29,7 +59,8 @@ type CashCust = Customer & {
 
 export default function CashUdharPage() {
   const [list, setList] = useState<CashCust[]>([]);
-  const [period, setPeriod] = useState<Period>("today");
+  // ✅ UPDATE 1 — Default Filter = Sab
+  const [period, setPeriod] = useState<Period>("all");
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState<number | null>(null);
 
@@ -59,7 +90,6 @@ export default function CashUdharPage() {
   const [editNote, setEditNote] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
 
-  // ✅ NAYA — Tauri me confirm() kaam nahi karta, is liye 3 apne popup:
   const [pendingSave, setPendingSave] = useState(false);
   const [pendingWusool, setPendingWusool] = useState<{ c: CashCust; amt: number; reasonLabel: string } | null>(null);
   const [pendingDeleteWusool, setPendingDeleteWusool] = useState<{ id: number; amount: number } | null>(null);
@@ -88,7 +118,6 @@ export default function CashUdharPage() {
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); }, []);
 
-  // ✅ NAYA — Cash Dena: pehle popup, YES pe asli save:
   function save() {
     if (saving) return;
     if (!name.trim()) return alert("Naam likho");
@@ -112,7 +141,6 @@ export default function CashUdharPage() {
     finally { setSaving(false); }
   }
 
-  // ✅ NAYA — Cash Wusool: pehle popup, YES pe asli Wusool:
   function doWusool(c: CashCust) {
     if (paying !== null) return;
     const amt = Number(pay[c.id] || 0);
@@ -147,8 +175,11 @@ export default function CashUdharPage() {
     finally { setPaying(null); }
   }
 
-  // ✅ NAYA — Wusool Entry Delete: popup, YES pe delete:
-  function doDeleteWusool(id: number, amount: number) {
+  // ✅ UPDATE 2 — Delete Guard: Diya delete nahi hoga agar us pe Wusool ho chuka hai
+  function doDeleteWusool(id: number, amount: number, type?: string, totalWusool?: number) {
+    if (type === "udhar" && (totalWusool || 0) > 0) {
+      return alert("⛔ Pehle is bande ki Wusool entries delete karo, phir Diya delete hoga — warna hisaab kharab ho jayega");
+    }
     setPendingDeleteWusool({ id, amount });
   }
   async function doConfirmDeleteWusool() {
@@ -273,12 +304,11 @@ export default function CashUdharPage() {
                         <div className={`flex justify-between text-sm rounded-lg px-3 py-2 ${k.type === "udhar" ? "bg-red-50" : "bg-emerald-50"}`}>
                           <span className={`font-bold ${k.type === "udhar" ? "text-red-700" : "text-emerald-700"}`}>{k.type === "udhar" ? "💸 Cash Diya" : "💰 Cash Wusool"} — Rs {k.amount.toLocaleString()}{k.note ? <span className="block text-[11px] font-bold text-slate-600">📝 {k.note}</span> : null}</span>
                           <span className="text-xs text-slate-500 shrink-0 ml-2 text-right">{fmtDT(k.created_at)}
-                            {k.type !== "udhar" && (
-                              <span className="flex gap-1 mt-1 justify-end">
-                                <button onClick={() => { setEditingId(k.id); setEditAmount(String(k.amount)); setEditNote(k.note || ""); }} className="bg-white border px-2 py-0.5 rounded text-[10px] font-bold">✏️</button>
-                                <button onClick={() => doDeleteWusool(k.id, k.amount)} className="bg-white border border-red-200 text-red-600 px-2 py-0.5 rounded text-[10px] font-bold">🗑️</button>
-                              </span>
-                            )}
+                            {/* ✅ UPDATE 3 — Diya + Wusool dono pe Edit + Delete */}
+                            <span className="flex gap-1 mt-1 justify-end">
+                              <button onClick={() => { setEditingId(k.id); setEditAmount(String(k.amount)); setEditNote(k.note || ""); }} className="bg-white border px-2 py-0.5 rounded text-[10px] font-bold">✏️</button>
+                              <button onClick={() => doDeleteWusool(k.id, k.amount, k.type, c.wusool)} className="bg-white border border-red-200 text-red-600 px-2 py-0.5 rounded text-[10px] font-bold">🗑️</button>
+                            </span>
                           </span>
                         </div>
                         {editingId === k.id && (
@@ -306,6 +336,7 @@ export default function CashUdharPage() {
                       <div className="flex gap-2">
                         <input className="flex-1 bg-slate-50 border px-3 py-2.5 rounded-xl text-sm outline-none" placeholder={`Cash Wusool — Baqi Rs ${c.baqi}`} type="number" value={pay[c.id] || ""} onChange={(e) => setPay((m) => ({ ...m, [c.id]: e.target.value }))} />
                         <button onClick={() => doWusool(c)} disabled={paying === c.id} className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">{paying === c.id ? "Saving..." : "💰 Wusool"}</button>
+                         <button onClick={() => void shareCashUdharWhatsApp(c)} disabled={!waNumber(c.phone)} className="bg-emerald-600 text-white px-4 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">💬 WhatsApp</button>
                       </div>
                     </div>
                   )}
@@ -320,7 +351,6 @@ export default function CashUdharPage() {
         )}
       </div>
 
-      {/* ✅ NAYA — Cash Dena Confirm Popup */}
       {pendingSave && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
           <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
@@ -335,7 +365,6 @@ export default function CashUdharPage() {
         </div>
       )}
 
-      {/* ✅ NAYA — Cash Wusool Confirm Popup */}
       {pendingWusool && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
           <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
@@ -350,12 +379,12 @@ export default function CashUdharPage() {
         </div>
       )}
 
-      {/* ✅ NAYA — Wusool Entry Delete Popup */}
+      {/* ✅ UPDATE 4 — Delete Popup text general — Diya + Wusool dono ke liye */}
       {pendingDeleteWusool && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
           <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
             <p className="text-4xl text-center">⚠️</p>
-            <p className="font-black text-center mt-2 text-lg">Ye Cash Wusool entry delete karni hai?</p>
+            <p className="font-black text-center mt-2 text-lg">Ye Cash entry delete karni hai?</p>
             <p className="text-slate-500 text-sm text-center mt-1">Rs {pendingDeleteWusool.amount} • Baqi hisaab auto theek ho jayega</p>
             <div className="flex gap-2 mt-4">
               <button onClick={() => setPendingDeleteWusool(null)} disabled={deletingWusool} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>

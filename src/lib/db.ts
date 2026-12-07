@@ -523,6 +523,50 @@ export async function getMobileDashboard() {
   };
 }
 
+// ✅ Dashboard — Phone vs Accessories Sale, period ke hisaab se — Aaj / Hafta / Mahina / Saal
+export async function getPhoneVsAccessoriesSale(period: "today" | "week" | "month" | "year"): Promise<{
+  phone: { sale: number; profit: number; bills: number; qty: number };
+  accessories: { sale: number; profit: number; bills: number; qty: number };
+}> {
+  const db = await getDb();
+  const now = new Date();
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const todayStr = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
+  let from = "";
+  if (period === "today") {
+    from = todayStr;
+  } else if (period === "week") {
+    const d = new Date(now); d.setDate(d.getDate() - 6);
+    from = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+  } else if (period === "month") {
+    from = `${now.getFullYear()}-${pad(now.getMonth() + 1)}-01`;
+  } else {
+    from = `${now.getFullYear()}-01-01`;
+  }
+  const rows = await db.select<{ is_acc: number; total: number; profit: number; qty: number; bills: number }[]>(
+    `SELECT
+      CASE WHEN LOWER(COALESCE(p.category,'')) = 'accessories' THEN 1 ELSE 0 END as is_acc,
+      COALESCE(SUM(si.qty * si.price),0) as total,
+      COALESCE(SUM(si.qty * (si.price - si.cost)),0) as profit,
+      COALESCE(SUM(si.qty),0) as qty,
+      COUNT(DISTINCT si.sale_id) as bills
+     FROM sale_items si
+     LEFT JOIN sales s ON s.id = si.sale_id
+     LEFT JOIN products p ON p.id = si.product_id
+     WHERE date(s.created_at) >= date($1)
+     GROUP BY is_acc`,
+    [from]
+  );
+  const empty = { sale: 0, profit: 0, bills: 0, qty: 0 };
+  const phone = { ...empty };
+  const accessories = { ...empty };
+  for (const r of rows) {
+    const target = r.is_acc === 1 ? accessories : phone;
+    target.sale = r.total; target.profit = r.profit; target.qty = r.qty; target.bills = r.bills;
+  }
+  return { phone, accessories };
+}
+
 function normalizePhone(p: string) {
   let s = (p || "").replace(/[\s-]/g, "");
   if (s.startsWith("+92")) s = "0" + s.slice(3);
@@ -1075,21 +1119,22 @@ export async function deleteKhataEntry(entryId: number): Promise<void> {
     const rows = await db.select<KhataEntry[]>("SELECT * FROM khata WHERE id=$1", [entryId]);
     const e = rows[0];
     if (!e) throw new Error("Entry nahi mili");
-    if (e.type === "udhar") throw new Error("Udhar wali entry Edit / Delete nahi hogi — sirf Wusool wali hogi");
-if (e.note?.startsWith("Qist ") || e.note?.startsWith("Advance") || e.note?.startsWith("Return")) throw new Error("Ye Qist / Advance / Return ki entry hai — is ko Khata se Edit / Delete nahi kar sakte");
-// ✅ NAYA — Agar ye Phone Wusool tha jo Qist me bhi gaya tha, to Qist wapis barhao
-if (e.reason === "phone" && e.type === "paid") {
-  const insts = await db.select<Installment[]>(
-    "SELECT * FROM installments WHERE customer_id=$1 AND (status='active' OR status='clear') ORDER BY id ASC LIMIT 1",
-    [e.customer_id]
-  );
-  if (insts[0]) {
-    await db.execute(
-      "UPDATE installments SET remaining = remaining + $1, status='active' WHERE id=$2",
-      [e.amount, insts[0].id]
-    );
-  }
-}
+    // ✅ FIX — Sirf Cash Udhar ka Diya delete / edit ho sakta hai, baqi Udhar lock rahega
+    if (e.type === "udhar" && e.reason !== "cash_udhar") throw new Error("Udhar wali entry Edit / Delete nahi hogi — sirf Wusool wali hogi");
+    if (e.note?.startsWith("Qist ") || e.note?.startsWith("Advance") || e.note?.startsWith("Return")) throw new Error("Ye Qist / Advance / Return ki entry hai — is ko Khata se Edit / Delete nahi kar sakte");
+    // ✅ NAYA — Agar ye Phone Wusool tha jo Qist me bhi gaya tha, to Qist wapis barhao
+    if (e.reason === "phone" && e.type === "paid") {
+      const insts = await db.select<Installment[]>(
+        "SELECT * FROM installments WHERE customer_id=$1 AND (status='active' OR status='clear') ORDER BY id ASC LIMIT 1",
+        [e.customer_id]
+      );
+      if (insts[0]) {
+        await db.execute(
+          "UPDATE installments SET remaining = remaining + $1, status='active' WHERE id=$2",
+          [e.amount, insts[0].id]
+        );
+      }
+    }
     await db.execute("DELETE FROM khata WHERE id=$1", [entryId]);
     // ✅ Baqi hisaab dobara — Udhar - Paid
     const sums = await db.select<{ udhar: number; paid: number }[]>(
@@ -1107,7 +1152,8 @@ export async function updateKhataEntry(entryId: number, amount: number, note: st
     const rows = await db.select<KhataEntry[]>("SELECT * FROM khata WHERE id=$1", [entryId]);
     const e = rows[0];
     if (!e) throw new Error("Entry nahi mili");
-    if (e.type === "udhar") throw new Error("Udhar wali entry Edit / Delete nahi hogi — sirf Wusool wali hogi");
+    // ✅ FIX — Sirf Cash Udhar ka Diya edit ho sakta hai
+    if (e.type === "udhar" && e.reason !== "cash_udhar") throw new Error("Udhar wali entry Edit / Delete nahi hogi — sirf Wusool wali hogi");
     if (e.note?.startsWith("Qist ") || e.note?.startsWith("Advance") || e.note?.startsWith("Return")) throw new Error("Ye Qist / Advance / Return ki entry hai — is ko Khata se Edit / Delete nahi kar sakte");
     // ✅ NAYA — Purana Wusool wapis, naya Wusool minus — Qist ke liye
     if (e.reason === "phone" && e.type === "paid") {
@@ -1116,7 +1162,7 @@ export async function updateKhataEntry(entryId: number, amount: number, note: st
         [e.customer_id]
       );
       if (insts[0]) {
-        const diff = amount - e.amount; // + matlab zyada wusool, - matlab kam wusool
+        const diff = amount - e.amount;
         await db.execute(
           "UPDATE installments SET remaining = MAX(0, remaining - $1), status='active' WHERE id=$2",
           [diff, insts[0].id]
@@ -1129,6 +1175,64 @@ export async function updateKhataEntry(entryId: number, amount: number, note: st
       [e.customer_id]
     );
     await db.execute("UPDATE customers SET total_udhar=$1 WHERE id=$2", [Math.max(0, (sums[0]?.udhar || 0) - (sums[0]?.paid || 0)), e.customer_id]);
+  });
+}
+
+// ✅ Mera Qarz — Edit / Delete
+export async function updateMyDebt(debtId: number, totalAmount: number, reason: string): Promise<void> {
+  return withWrite(async () => {
+    const db = await getDb();
+    const rows = await db.select<MyDebt[]>("SELECT * FROM my_debts WHERE id=$1", [debtId]);
+    const d = rows[0];
+    if (!d) throw new Error("Qarz nahi mila");
+    if (totalAmount <= 0) throw new Error("Sahi amount likho");
+    if (totalAmount < d.paid_amount) throw new Error(`Itna kam nahi — Rs ${d.paid_amount} de chuke ho`);
+    const newRemaining = totalAmount - d.paid_amount;
+    await db.execute("UPDATE my_debts SET total_amount=$1, remaining=$2, reason=$3, status=$4 WHERE id=$5",
+      [totalAmount, newRemaining, reason, newRemaining <= 0 ? "clear" : "pending", debtId]);
+  });
+}
+
+export async function deleteMyDebt(debtId: number): Promise<void> {
+  return withWrite(async () => {
+    const db = await getDb();
+    const rows = await db.select<MyDebt[]>("SELECT * FROM my_debts WHERE id=$1", [debtId]);
+    const d = rows[0];
+    if (!d) throw new Error("Qarz nahi mila");
+    if (d.paid_amount > 0) throw new Error("⛔ Pehle iski Payment entries delete karo, phir Qarz delete hoga");
+    await db.execute("DELETE FROM debt_payments WHERE debt_id=$1", [debtId]);
+    await db.execute("DELETE FROM my_debts WHERE id=$1", [debtId]);
+  });
+}
+
+export async function deleteDebtPayment(paymentId: number): Promise<void> {
+  return withWrite(async () => {
+    const db = await getDb();
+    const rows = await db.select<{ debt_id: number; amount: number }[]>("SELECT debt_id, amount FROM debt_payments WHERE id=$1", [paymentId]);
+    const p = rows[0];
+    if (!p) throw new Error("Payment nahi mili");
+    await db.execute("DELETE FROM debt_payments WHERE id=$1", [paymentId]);
+    await db.execute("UPDATE my_debts SET paid_amount = MAX(0, paid_amount - $1), remaining = remaining + $1, status='pending' WHERE id=$2",
+      [p.amount, p.debt_id]);
+  });
+}
+
+export async function updateDebtPayment(paymentId: number, amount: number, note: string): Promise<void> {
+  return withWrite(async () => {
+    const db = await getDb();
+    if (amount <= 0) throw new Error("Sahi amount likho");
+    const rows = await db.select<{ debt_id: number; amount: number }[]>("SELECT debt_id, amount FROM debt_payments WHERE id=$1", [paymentId]);
+    const p = rows[0];
+    if (!p) throw new Error("Payment nahi mili");
+    const diff = amount - p.amount; // + matlab zyada diya, - matlab kam diya
+    const d = await db.select<MyDebt[]>("SELECT * FROM my_debts WHERE id=$1", [p.debt_id]);
+    if (!d[0]) throw new Error("Qarz nahi mila");
+    if (d[0].paid_amount + diff > d[0].total_amount) throw new Error(`Total Qarz Rs ${d[0].total_amount} hai — is se zyada nahi de sakte`);
+    await db.execute("UPDATE debt_payments SET amount=$1, note=$2 WHERE id=$3", [amount, note, paymentId]);
+    const newPaid = d[0].paid_amount + diff;
+    const newRemaining = d[0].total_amount - newPaid;
+    await db.execute("UPDATE my_debts SET paid_amount=$1, remaining=$2, status=$3 WHERE id=$4",
+      [newPaid, newRemaining, newRemaining <= 0 ? "clear" : "pending", p.debt_id]);
   });
 }
 

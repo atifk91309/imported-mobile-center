@@ -1,5 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
+import { openUrl } from "@tauri-apps/plugin-opener";
 import { getDb, addKhataPayment, deleteCustomerKhata, addOldUdhar, deleteKhataEntry, updateKhataEntry, SHOP, WUSOOL_REASONS, wusoolReasonLabel, type Customer, type KhataEntry } from "@/lib/db";
 
 type SaleRow = { id: number; total: number; customer_id: number | null; type: string; created_at: string };
@@ -37,6 +38,41 @@ function fmtDT(d: string): string {
 function isLockedEntry(note?: string): boolean {
   const n = (note || "").trim();
   return n.startsWith("Qist Sale") || n.startsWith("Qist ") || n.startsWith("Advance") || n.startsWith("Return");
+}
+
+// ✅ WhatsApp Share — 03xx -> 92 3xx
+function waNumber(phone?: string): string {
+  let p = (phone || "").replace(/\D/g, "");
+  if (!p) return "";
+  if (p.startsWith("0")) p = "92" + p.slice(1);
+  if (p.length === 10) return "92" + p;
+  return p;
+}
+
+async function shareKhataWhatsApp(c: CustomerFull) {
+  const num = waNumber(c.phone);
+  if (!num) return alert("Is customer ka Phone number nahi hai");
+  const items = c.sales.flatMap((s) => s.items)
+    .map((it) => `• ${it.product_name} x${it.qty} — Rs ${(it.price * it.qty).toLocaleString()}`)
+    .join("\n");
+  const msg =
+`Assalam-o-Alaikum ${c.name} — ${SHOP.name}
+📒 Aapka Khata:
+
+${items || "Purana Udhar — Diary se"}
+
+Total Bill: Rs ${c.totalBill.toLocaleString()}
+Total Wusool: Rs ${c.totalPaid.toLocaleString()}
+*Baqi Udhar: Rs ${c.total_udhar.toLocaleString()}*
+
+Shukriya — ${SHOP.owner} (${SHOP.phone})`;
+
+  const url = `https://wa.me/${num}?text=${encodeURIComponent(msg)}`;
+  try {
+    await openUrl(url); // ✅ Tauri me yehi chalega
+  } catch (e) {
+    alert("WhatsApp nahi khula: " + String(e));
+  }
 }
 
 export default function CustomersPage() {
@@ -327,7 +363,7 @@ export default function CustomersPage() {
                 {c.returns.length > 0 && (
                   <div className="mt-3"><p className="font-bold text-sm">↩️ Return History</p><div className="space-y-1 mt-2">{c.returns.map((w) => (<div key={w.id} className="flex justify-between text-sm bg-blue-50 rounded-lg px-3 py-2"><span className="text-blue-700 font-bold">- Rs {w.amount.toLocaleString()} • {w.note}</span><span className="text-xs text-slate-500">{fmtDT(w.created_at)}</span></div>))}</div></div>
                 )}
-                <div className="flex gap-2 mt-4"><input className="flex-1 bg-slate-50 border px-3 py-2.5 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500" placeholder="Wusool Amount — e.g 100" type="number" value={pay[c.id] || ""} onChange={(e) => setPay((prev) => ({ ...prev, [c.id]: e.target.value }))} /><button onClick={() => addPayment(c.id, Number(pay[c.id] || 0), c.total_udhar)} disabled={paying === c.id} className="bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">{paying === c.id ? "Saving..." : "Wusool"}</button><button onClick={() => void printCustomer(c)} disabled={printing} className="bg-slate-100 px-4 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">🖨️ Print</button></div>
+                <div className="flex gap-2 mt-4"><input className="flex-1 bg-slate-50 border px-3 py-2.5 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500" placeholder="Wusool Amount — e.g 100" type="number" value={pay[c.id] || ""} onChange={(e) => setPay((prev) => ({ ...prev, [c.id]: e.target.value }))} /><button onClick={() => addPayment(c.id, Number(pay[c.id] || 0), c.total_udhar)} disabled={paying === c.id} className="bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">{paying === c.id ? "Saving..." : "Wusool"}</button><button onClick={() => void printCustomer(c)} disabled={printing} className="bg-slate-100 px-4 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">🖨️ Print</button><button onClick={() => void shareKhataWhatsApp(c)} disabled={!waNumber(c.phone)} className="bg-emerald-600 text-white px-4 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">💬 WhatsApp</button></div>
                 <div className="flex gap-2 mt-2"><select value={payReason[c.id] || ""} onChange={(e) => setPayReason((prev) => ({ ...prev, [c.id]: e.target.value }))} className="flex-1 bg-white border px-3 py-2.5 rounded-xl text-sm font-bold outline-none"><option value="">⚠️ Reason Select Karo — Ye paisa kis cheez ka hai?</option>{WUSOOL_REASONS.filter((r) => r.value !== "cash_udhar").map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}</select></div>
                 {(payReason[c.id] === "other" || payReason[c.id] === "accessories") && (<input value={payDetail[c.id] || ""} onChange={(e) => setPayDetail((prev) => ({ ...prev, [c.id]: e.target.value }))} placeholder={payReason[c.id] === "accessories" ? "🎧 Kya liya tha? e.g. Charger, Cover, Handsfree" : "📝 Detail likho — e.g. Charger ka paisa"} className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none focus:ring-2 focus:ring-blue-500 mt-2" />)}
                 <div className="flex justify-between text-sm mt-3"><span className="font-bold">Total Paid: Rs {c.totalPaid.toLocaleString()}</span><span className="font-bold text-blue-500">Remaining: Rs {c.total_udhar.toLocaleString()}</span></div>

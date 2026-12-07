@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useState } from "react";
 import { getDb, createQistSale, payQist, deleteInstallment, processReturn, SHOP, WUSOOL_REASONS, wusoolReasonLabel, type Installment, type Product, type Sale, type SaleItem } from "@/lib/db";
+import { openUrl } from "@tauri-apps/plugin-opener";
 
 function imeiLabel(imei?: string, imei2?: string): string {
   const a = (imei || "").trim();
@@ -11,8 +12,41 @@ function imeiLabel(imei?: string, imei2?: string): string {
   return "";
 }
 
+// ✅ WhatsApp Share — 03xx -> 92 3xx
+function waNumber(phone?: string): string {
+  let p = (phone || "").replace(/\D/g, "");
+  if (!p) return "";
+  if (p.startsWith("0")) p = "92" + p.slice(1);
+  if (p.length === 10) return "92" + p;
+  return p;
+}
+type InstallmentWithPhone = Installment & { phone?: string };
+async function shareQistWhatsApp(i: InstallmentWithPhone) {
+  const num = waNumber(i.phone);
+  if (!num) return alert("Is customer ka Phone number nahi mila — Customer ka phone Khata / Customers se check karo");
+
+  const msg =
+`Assalam-o-Alaikum ${i.customer_name} — ${SHOP.name}
+📱 Qist Hisab:
+
+Phone: ${i.phone_model}${i.imei ? `\n${imeiLabel(i.imei, i.imei2)}` : ""}
+Total Price: Rs ${i.total_price.toLocaleString()}
+Advance: Rs ${i.advance.toLocaleString()}
+Jama Qistein: ${i.paid_qists}/${i.total_qists}
+*Baaki: Rs ${i.remaining.toLocaleString()}*
+${i.next_due_date ? `Agli Qist: ${i.next_due_date} — Rs ${i.qist_amount.toLocaleString()}` : ""}
+
+Shukriya — ${SHOP.owner} (${SHOP.phone})`;
+
+  try {
+    await openUrl(`https://wa.me/${num}?text=${encodeURIComponent(msg)}`);
+  } catch (e) {
+    alert("WhatsApp nahi khula: " + String(e));
+  }
+}
+
 export default function QistPage() {
-  const [list, setList] = useState<Installment[]>([]);
+  const [list, setList] = useState<InstallmentWithPhone[]>([]);
   const [search, setSearch] = useState("");
   const [filter, setFilter] = useState<"all" | "active" | "clear" | "late">("all");
   const [showForm, setShowForm] = useState(false);
@@ -48,11 +82,16 @@ export default function QistPage() {
   const [pendingReturn, setPendingReturn] = useState<Installment | null>(null);
   const [returning, setReturning] = useState(false);
 
-  async function load() {
-    const db = await getDb();
-    setList(await db.select<Installment[]>("SELECT * FROM installments ORDER BY status='active' DESC, next_due_date ASC, id DESC"));
-    setStockList(await db.select<Product[]>("SELECT * FROM products WHERE stock > 0 ORDER BY name ASC"));
-  }
+async function load() {
+  const db = await getDb();
+  const insts = await db.select<Installment[]>("SELECT * FROM installments ORDER BY status='active' DESC, next_due_date ASC, id DESC");
+  // ✅ Phone customers table se lao
+  const custs = await db.select<{ id: number; phone: string }[]>("SELECT id, phone FROM customers");
+  const phoneById = new Map(custs.map((c) => [c.id, c.phone]));
+  const withPhone: InstallmentWithPhone[] = insts.map((x) => ({ ...x, phone: phoneById.get(x.customer_id) || "" }));
+  setList(withPhone);
+  setStockList(await db.select<Product[]>("SELECT * FROM products WHERE stock > 0 ORDER BY name ASC"));
+}
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); }, []);
 
@@ -306,6 +345,7 @@ export default function QistPage() {
                   <div className="flex gap-2">
                     <input type="number" className="flex-1 bg-slate-50 border px-3 py-2.5 rounded-xl text-sm outline-none" placeholder={`Qist Amount — ${i.qist_amount}`} value={payAmt[i.id] || ""} onChange={(e) => setPayAmt((m) => ({ ...m, [i.id]: e.target.value }))} />
                     <button onClick={() => doPayQist(i)} className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm">💰 Qist Wusool</button>
+                    <button onClick={() => void shareQistWhatsApp(i)} disabled={!waNumber(i.phone)} className="bg-emerald-600 text-white px-4 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">💬 WhatsApp</button>
                   </div>
                   <select value={reasonVal} onChange={(e) => setPayReason((m) => ({ ...m, [i.id]: e.target.value }))} className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm font-bold outline-none">
                     <option value="">⚠️ Reason Select Karo — Ye paisa kis cheez ka hai?</option>

@@ -2,15 +2,25 @@
 import { useEffect, useState, Suspense } from "react";
 import { useRouter, useSearchParams } from "next/navigation";
 import { getDb, searchProductsFast, getOrCreateCustomer, saveSaleAtomic, processReturn, SHOP, type Product, type Customer } from "@/lib/db";
+import { openUrl } from "@tauri-apps/plugin-opener";
 
 type CartItem = { p: Product; qty: number | ""; price: number | ""; unit_label: string; unit_factor: number; unit_cost: number; imei: string; imei2: string };
-type Receipt = { id: number; items: CartItem[]; total: number; cash: number; change: number; type: string; customerName: string; date: string };
+type Receipt = { id: number; items: CartItem[]; total: number; cash: number; change: number; type: string; customerName: string; customerPhone?: string; date: string };
 type SaleRow = { id: number; total: number; cash: number; change_amt: number; customer_id: number | null; type: string; profit: number; created_at: string };
 type ItemRow = { id: number; sale_id: number; product_id: number | null; product_name: string; qty: number; price: number; cost: number; unit_label?: string; unit_factor?: number; imei?: string; imei2?: string };
 type RecentSale = SaleRow & { items: ItemRow[]; customerName: string };
 type Period = "today" | "weekly" | "monthly" | "all";
 type PaperSize = "80mm" | "58mm";
 const PAGE_SIZE = 12;
+
+// ✅ WhatsApp Share — 03xx -> 92 3xx
+function waNumber(phone?: string): string {
+  let p = (phone || "").replace(/\D/g, "");
+  if (!p) return "";
+  if (p.startsWith("0")) p = "92" + p.slice(1);
+  if (p.length === 10) return "92" + p;
+  return p;
+}
 
 function normalizeBarcode(v: string): string {
   return v.trim().toUpperCase().replace(/[\s-]/g, "");
@@ -279,7 +289,7 @@ function SalesPageInner() {
         imei: cart[0]?.imei || "",
         imei2: cart[0]?.imei2 || "",
       });
-      setReceipt({ id: saleId, items: [...cart], total, cash: cashVal, change: changeVal, type: saleType, customerName: custName, date: new Date().toLocaleString() });
+      setReceipt({ id: saleId, items: [...cart], total, cash: cashVal, change: changeVal, type: saleType, customerName: custName, customerPhone: udharPhone.trim(), date: new Date().toLocaleString() });
       setCart([]); setPaid(""); setUdharName(""); setUdharPhone(""); setUdharCnic(""); setQtyMap({}); setPriceMap({}); setLastScanned(null);
       void load();
     } catch (e) {
@@ -371,6 +381,21 @@ function SalesPageInner() {
     const html = buildReceiptHtml({ id: sale.id, items: sale.items.map((c) => ({ name: c.product_name, qty: Number(c.qty || 0), price: Number(c.price || 0), imei: c.imei, imei2: c.imei2 })), total: sale.total, cash: sale.cash, change: sale.change_amt, type: sale.type, customerName: sale.customerName, date: sale.created_at, isReprint: true });
     void openPrintWindow(html, `Bill #${sale.id} - Reprint`);
   }
+
+  async function shareBillWhatsApp(id: number, totalAmount: number, customerName: string, phone: string | undefined, type: string) {
+  const num = waNumber(phone);
+  if (!num) return alert("Is customer ka Phone number nahi hai");
+  const msg =
+`Assalam-o-Alaikum ${customerName} — ${SHOP.name}
+🧾 Aapka Bill #${id}
+
+Total: Rs ${totalAmount.toLocaleString()}
+Payment: ${type === "udhar" ? "Udhar — Baqi Khata me likh diya" : "Cash — Paid ✅"}
+
+Shukriya — ${SHOP.owner} (${SHOP.phone})`;
+  try { await openUrl(`https://wa.me/${num}?text=${encodeURIComponent(msg)}`); }
+  catch (e) { alert("WhatsApp nahi khula: " + String(e)); }
+}
 
   const periodPill = (active: boolean) => `px-3 py-1 rounded-full text-xs font-bold ${active ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600"}`;
 
@@ -607,7 +632,10 @@ function SalesPageInner() {
               <p className="font-black mt-1">Items : {receipt.items.reduce((s, c) => s + Number(c.qty || 0), 0)} pcs</p>
               <p className="text-center font-black mt-2 text-[13px] leading-tight">THANK YOU<br />FOR YOUR<br />KIND VISIT.</p>
             </div>
-            <div className="flex gap-2 p-2"><button onClick={printReceipt} disabled={printing} className="flex-1 bg-slate-900 text-white py-3 rounded-xl font-bold disabled:opacity-50">{printing ? "⏳ Printing..." : `🖨️ Print (${paperSize})`}</button><button onClick={() => { setReceipt(null); setTimeout(() => void load(), 100); }} className="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl font-bold">✅ Done</button></div>
+            <div className="flex gap-2 p-2">
+              <button onClick={printReceipt} disabled={printing} className="flex-1 bg-slate-900 text-white py-3 rounded-xl font-bold disabled:opacity-50">{printing ? "⏳ Printing..." : `🖨️ Print (${paperSize})`}</button><button onClick={() => { setReceipt(null); setTimeout(() => void load(), 100); }} className="flex-1 bg-blue-600 hover:bg-blue-700 text-white py-3 rounded-xl font-bold">✅ Done</button>
+              <button onClick={() => void shareBillWhatsApp(receipt.id, receipt.total, receipt.customerName, receipt.customerPhone, receipt.type)} disabled={!waNumber(receipt.customerPhone)} className="flex-1 bg-emerald-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">💬 WhatsApp Bill</button>
+            </div>
           </div>
         </div>
       )}
