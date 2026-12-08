@@ -417,11 +417,16 @@ export async function searchProductsFast(q: string, limit = 100): Promise<Produc
   const term = q.trim();
   if (!term) return db.select<Product[]>("SELECT * FROM products ORDER BY id DESC LIMIT $1", [limit]);
   const code = normalizeBarcode(term);
+
+  // 1. Exact Barcode
   const exact = await db.select<Product[]>("SELECT * FROM products WHERE REPLACE(UPPER(barcode), '-', '') = $1 LIMIT 1", [code]);
   if (exact.length > 0) return exact;
-  // IMEI 1 ya IMEI 2 se bhi search - Mobile ke liye
+
+  // 2. IMEI 1 / IMEI 2
   const byImei = await db.select<Product[]>("SELECT * FROM products WHERE imei = $1 OR imei2 = $1 LIMIT 1", [term]);
   if (byImei.length > 0) return byImei;
+
+  // 3. Barcode Prefix
   if (/^[0-9A-Z-]+$/.test(code)) {
     const prefix = await db.select<Product[]>(
       "SELECT * FROM products WHERE REPLACE(UPPER(barcode), '-', '') LIKE $1 ESCAPE '\\' LIMIT $2",
@@ -429,11 +434,37 @@ export async function searchProductsFast(q: string, limit = 100): Promise<Produc
     );
     if (prefix.length > 0) return prefix;
   }
+
+  // ✅ FIX — Space / Dash Ignore: "iphone18" bhi "iPhone 18" ko dhoondega
+  const nospace = term.replace(/[\s-]+/g, "").toLowerCase();
   const like = `%${escapeLike(term)}%`;
-  return db.select<Product[]>(
-    "SELECT * FROM products WHERE name LIKE $1 ESCAPE '\\' OR category LIKE $2 ESCAPE '\\' OR imei LIKE $3 ESCAPE '\\' OR imei2 LIKE $3 ESCAPE '\\' ORDER BY name LIMIT $4",
-    [like, like, like, limit]
+  const likeNoSpace = `%${escapeLike(nospace)}%`;
+
+  const rows = await db.select<Product[]>(
+    `SELECT * FROM products
+     WHERE name LIKE $1 ESCAPE '\\'
+        OR category LIKE $2 ESCAPE '\\'
+        OR imei LIKE $3 ESCAPE '\\'
+        OR imei2 LIKE $3 ESCAPE '\\'
+        OR REPLACE(REPLACE(LOWER(name), ' ', ''), '-', '') LIKE $4 ESCAPE '\\'
+        OR REPLACE(REPLACE(LOWER(category), ' ', ''), '-', '') LIKE $4 ESCAPE '\\'
+     ORDER BY name LIMIT $5`,
+    [like, like, like, likeNoSpace, limit]
   );
+  if (rows.length > 0) return rows;
+
+  // ✅ EXTRA — Multi word: "iphone 18" -> iphone + 18
+  const words = term.split(/[\s-]+/).filter(Boolean);
+  if (words.length > 1) {
+    const conds = words.map((_, i) => `REPLACE(REPLACE(LOWER(name), ' ', ''), '-', '') LIKE $${i + 1} ESCAPE '\\'`).join(" AND ");
+    const params = words.map((w) => `%${escapeLike(w.toLowerCase())}%`);
+    const byWords = await db.select<Product[]>(
+      `SELECT * FROM products WHERE ${conds} ORDER BY name LIMIT $${words.length + 1}`,
+      [...params, limit]
+    );
+    if (byWords.length > 0) return byWords;
+  }
+  return rows;
 }
 
 export async function saveSaleAtomic(args: {
@@ -635,7 +666,12 @@ export async function createQistSale(args: {
       if (byImei2.length > 0) product = byImei2[0];
     }
     if (!product) {
-      const byName = await db.select<Product[]>("SELECT * FROM products WHERE LOWER(name) = LOWER($1) AND stock > 0 ORDER BY id ASC LIMIT 1", [args.phoneModel.trim()]);
+      const byName = await db.select<Product[]>(
+        `SELECT * FROM products
+        WHERE REPLACE(REPLACE(LOWER(name), ' ', ''), '-', '') = REPLACE(REPLACE(LOWER($1), ' ', ''), '-', '')
+        AND stock > 0 ORDER BY id ASC LIMIT 1`,
+        [args.phoneModel.trim()]
+      );
       if (byName.length > 0) product = byName[0];
     }
     if (product && (product.stock ?? 0) < 1) throw new Error(`Stock khatam hai: ${args.phoneModel} — pehle Stock add karo`);

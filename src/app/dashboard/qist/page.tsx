@@ -95,9 +95,11 @@ async function load() {
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); }, []);
 
+  const norm = (v: string) => v.toLowerCase().replace(/[\s-]+/g, "");
   const qModel = phoneModel.trim().toLowerCase();
+  const qModelNorm = norm(phoneModel);
   const suggestions = !qModel ? stockList.slice(0, 5) : stockList.filter((p) =>
-    p.name.toLowerCase().includes(qModel) || (p.imei || "").toLowerCase().includes(qModel) || (p.imei2 || "").toLowerCase().includes(qModel)
+    p.name.toLowerCase().includes(qModel) || norm(p.name).includes(qModelNorm) || (p.imei || "").toLowerCase().includes(qModel) || (p.imei2 || "").toLowerCase().includes(qModel)
   ).slice(0, 5);
 
   function pickPhone(p: Product) {
@@ -234,12 +236,13 @@ async function load() {
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
     })();
   const q = search.trim().toLowerCase();
+  const qNorm = q.replace(/[\s-]+/g, "");
   const filtered = list.filter((i) => {
     if (filter === "active" && i.status !== "active") return false;
     if (filter === "clear" && i.status !== "clear") return false;
     if (filter === "late" && !(i.status === "active" && i.next_due_date && i.next_due_date < today)) return false;
     if (!q) return true;
-    return i.customer_name.toLowerCase().includes(q) || i.phone_model.toLowerCase().includes(q) || (i.imei || "").toLowerCase().includes(q) || (i.imei2 || "").toLowerCase().includes(q);
+    return i.customer_name.toLowerCase().includes(q) || norm(i.customer_name).includes(qNorm) || i.phone_model.toLowerCase().includes(q) || norm(i.phone_model).includes(qNorm) || (i.imei || "").toLowerCase().includes(q) || (i.imei2 || "").toLowerCase().includes(q);
   });
 
   const totalBaqi = list.filter((i) => i.status === "active").reduce((a, i) => a + i.remaining, 0);

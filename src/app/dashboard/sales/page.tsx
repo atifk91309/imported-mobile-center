@@ -167,7 +167,7 @@ function SalesPageInner() {
     if (e.key !== "Enter") return;
     const q = cleanScan(search.trim());
     if (!q) return;
-    const isBarcode = /^\d+$/.test(q) || /^[A-Z0-9]+(-[A-Z0-9]+)+$/i.test(q) || /^(?=.*[A-Z])(?=.*\d)[A-Z0-9]{6,}$/i.test(q);
+    const isBarcode = /^\d+$/.test(q) || /^[A-Z0-9]+(-[A-Z0-9]+)+$/i.test(q);
     const results = await searchProductsFast(q, 20);
     const db = await getDb();
     const byBarcode = await db.select<Product[]>("SELECT * FROM products WHERE REPLACE(UPPER(TRIM(barcode)), '-', '') = $1 LIMIT 5", [normalizeBarcode(q)]);
@@ -183,12 +183,13 @@ function SalesPageInner() {
       return;
     }
     if (!isBarcode) { setLastScanned(null); setProducts(results); return; }
-    if (results.length === 0 || !exact) {
+    if (isBarcode && (results.length === 0 || !exact)) {
       alert(`⛔ Barcode "${q}" nahi mila`);
       setSearch(""); setLastScanned(null);
       setProducts(await searchProductsFast("", 200));
       return;
     }
+    setProducts(results);
   }
 
   const getQtyText = (id: number) => qtyMap[id] ?? "1";
@@ -436,7 +437,7 @@ Shukriya — ${SHOP.owner} (${SHOP.phone})`;
                 placeholder="🔍 Scan barcode / IMEI / naam - IMPORTED Mobile Center"
                 value={search}
                 onChange={(e) => {
-                  if (/^[a-zA-Z ]+$/.test(e.target.value)) setLastScanned(null);
+                  setLastScanned(null);
                   void searchProducts(e.target.value);
                 }}
                 onKeyDown={handleSearchKey}

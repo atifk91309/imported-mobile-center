@@ -241,7 +241,7 @@ export default function ProductsPage() {
   {allCategories.map((c) => (<option key={c} value={c}>{c}</option>))}
 </select>
           <input className={input} placeholder="Company (optional)" value={form.company} onChange={(e) => setForm({ ...form, company: e.target.value })} />
-          <input className={`${input} bg-amber-50`} placeholder="Barcode (scan gun se) - khaali bhi chhor sakte ho" value={form.barcode} onChange={(e) => setForm({ ...form, barcode: e.target.value })} />
+          <input className={`${input} bg-amber-50`} placeholder="Barcode (scan se) - khaali bhi chhor sakte ho" value={form.barcode} onChange={(e) => setForm({ ...form, barcode: e.target.value })} />
         </div>
         {/* ✅ NAYA — Other select kiya to ye box khulega: */}
         {form.category === "Other" && (
