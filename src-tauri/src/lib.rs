@@ -13,7 +13,7 @@ fn get_my_machine_id() -> String {
 fn verify_license(key: String) -> Result<String, String> {
     let mid = license::get_machine_id();
     license::check_license(&key, &mid)
-} 
+}
 
 // ---------- BACKUP ----------
 #[tauri::command]
@@ -37,6 +37,29 @@ async fn backup_db(app: AppHandle) -> Result<String, String> {
     };
 
     std::fs::copy(&db_path, &dest).map_err(|e| e.to_string())?;
+    Ok(dest.display().to_string())
+}
+
+// ✅ NAYA — Excel / CSV Export — JS se nahi, Rust se save hoga
+// Is se Tauri me blob-download wala masla khatam
+#[tauri::command]
+async fn export_csv(app: AppHandle, filename: String, content: String) -> Result<String, String> {
+    let dest = tauri_plugin_dialog::DialogExt::dialog(&app)
+        .file()
+        .set_file_name(filename)
+        .add_filter("Excel", &["xls", "csv"])
+        .blocking_save_file();
+
+    let dest = match dest {
+        Some(f) => f.as_path().map(|p| p.to_path_buf()).ok_or("Path nahi mili".to_string())?,
+        None => return Err("Cancelled".into()),
+    };
+
+    // ✅ BOM — Urdu / Arabic Excel me sahi dikhega
+    let mut bytes = vec![0xEF, 0xBB, 0xBF];
+    bytes.extend_from_slice(content.as_bytes());
+
+    std::fs::write(&dest, bytes).map_err(|e| e.to_string())?;
     Ok(dest.display().to_string())
 }
 
@@ -77,6 +100,7 @@ pub fn run() {
         }))
         .invoke_handler(tauri::generate_handler![
             backup_db,
+            export_csv,
             get_app_info,
             get_my_machine_id,
             verify_license,

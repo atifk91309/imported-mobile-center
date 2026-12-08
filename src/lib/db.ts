@@ -1243,15 +1243,22 @@ export async function deleteMyDebt(debtId: number): Promise<void> {
   });
 }
 
+// ✅ FIX — deleteDebtPayment ko AUR_LIYA samajhna chahiye
+// Purani deleteDebtPayment ko is se replace karo:
 export async function deleteDebtPayment(paymentId: number): Promise<void> {
   return withWrite(async () => {
     const db = await getDb();
-    const rows = await db.select<{ debt_id: number; amount: number }[]>("SELECT debt_id, amount FROM debt_payments WHERE id=$1", [paymentId]);
+    const rows = await db.select<{ debt_id: number; amount: number; note: string }[]>("SELECT debt_id, amount, note FROM debt_payments WHERE id=$1", [paymentId]);
     const p = rows[0];
     if (!p) throw new Error("Payment nahi mili");
     await db.execute("DELETE FROM debt_payments WHERE id=$1", [paymentId]);
-    await db.execute("UPDATE my_debts SET paid_amount = MAX(0, paid_amount - $1), remaining = remaining + $1, status='pending' WHERE id=$2",
-      [p.amount, p.debt_id]);
+    if ((p.note || "").startsWith("AUR_LIYA:")) {
+      // Aur Liya wapis lo — total aur baqi dono kam
+      await db.execute("UPDATE my_debts SET total_amount = MAX(0, total_amount - $1), remaining = MAX(0, remaining - $1) WHERE id=$2", [p.amount, p.debt_id]);
+    } else {
+      // Normal wapis diya wali payment — paid kam, baqi barhao
+      await db.execute("UPDATE my_debts SET paid_amount = MAX(0, paid_amount - $1), remaining = remaining + $1, status='pending' WHERE id=$2", [p.amount, p.debt_id]);
+    }
   });
 }
 
@@ -1259,12 +1266,21 @@ export async function updateDebtPayment(paymentId: number, amount: number, note:
   return withWrite(async () => {
     const db = await getDb();
     if (amount <= 0) throw new Error("Sahi amount likho");
-    const rows = await db.select<{ debt_id: number; amount: number }[]>("SELECT debt_id, amount FROM debt_payments WHERE id=$1", [paymentId]);
+    const rows = await db.select<{ debt_id: number; amount: number; note: string }[]>("SELECT debt_id, amount, note FROM debt_payments WHERE id=$1", [paymentId]);
     const p = rows[0];
     if (!p) throw new Error("Payment nahi mili");
-    const diff = amount - p.amount; // + matlab zyada diya, - matlab kam diya
     const d = await db.select<MyDebt[]>("SELECT * FROM my_debts WHERE id=$1", [p.debt_id]);
     if (!d[0]) throw new Error("Qarz nahi mila");
+
+    // ✅ AUR_LIYA wali entry hai to paid ko haath mat lagao
+    if ((p.note || "").startsWith("AUR_LIYA:")) {
+      const diff = amount - p.amount;
+      await db.execute("UPDATE debt_payments SET amount=$1, note=$2 WHERE id=$3", [amount, `AUR_LIYA:${note}`, paymentId]);
+      await db.execute("UPDATE my_debts SET total_amount = MAX(0, total_amount + $1), remaining = MAX(0, remaining + $1), status='pending' WHERE id=$2", [diff, p.debt_id]);
+      return;
+    }
+
+    const diff = amount - p.amount;
     if (d[0].paid_amount + diff > d[0].total_amount) throw new Error(`Total Qarz Rs ${d[0].total_amount} hai — is se zyada nahi de sakte`);
     await db.execute("UPDATE debt_payments SET amount=$1, note=$2 WHERE id=$3", [amount, note, paymentId]);
     const newPaid = d[0].paid_amount + diff;
@@ -1273,6 +1289,41 @@ export async function updateDebtPayment(paymentId: number, amount: number, note:
       [newPaid, newRemaining, newRemaining <= 0 ? "clear" : "pending", p.debt_id]);
   });
 }
+
+// ✅ Cash Diya — Purane customer ko aur paisa, naya form nahi
+export async function addMoreCashUdhar(customerId: number, amount: number, note: string): Promise<void> {
+  return withWrite(async () => {
+    const db = await getDb();
+    if (amount <= 0) throw new Error("Raqam likho");
+    await db.execute(
+      "INSERT INTO khata (customer_id, amount, note, type, reason, created_at) VALUES ($1,$2,$3,'udhar','cash_udhar',$4)",
+      [customerId, amount, note.trim() || "Cash Udhar diya - Aur Diya", nowLocal()]
+    );
+    await db.execute("UPDATE customers SET total_udhar = total_udhar + $1 WHERE id = $2", [amount, customerId]);
+  });
+}
+
+// ✅ Mera Qarz — Aur Liya — debt_payments me NAHI, warna delete toot jayega
+export async function addMoreToMyDebt(debtId: number, amount: number, note: string): Promise<void> {
+  return withWrite(async () => {
+    const db = await getDb();
+    if (amount <= 0) throw new Error("Raqam likho");
+    const rows = await db.select<MyDebt[]>("SELECT * FROM my_debts WHERE id=$1", [debtId]);
+    if (!rows[0]) throw new Error("Qarz nahi mila");
+    // ✅ Sirf total + baqi barhao, paid_amount ko haath mat lagao
+    await db.execute(
+      "UPDATE my_debts SET total_amount = total_amount + $1, remaining = remaining + $1, status='pending' WHERE id=$2",
+      [amount, debtId]
+    );
+    // ✅ History khata me nahi, note ko reason me save karo taake pata chale
+    // Agar history chahiye to debt_payments me alag tag se daalo:
+    await db.execute(
+      "INSERT INTO debt_payments (debt_id, amount, note, created_at) VALUES ($1,$2,$3,$4)",
+      [debtId, amount, `AUR_LIYA:${note.trim() || "Aur liya"}`, nowLocal()]
+    );
+  });
+}
+ 
 
 export async function restoreBackup(data: BackupData): Promise<{ pCount: number; sCount: number; kCount: number; skippedKhata: number }> {
   return withWrite(async () => {

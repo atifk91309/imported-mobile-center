@@ -1,11 +1,11 @@
 "use client";
 import { useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { invoke } from "@tauri-apps/api/core";
 import { getDb, addKhataPayment, deleteCustomerKhata, addOldUdhar, deleteKhataEntry, updateKhataEntry, SHOP, WUSOOL_REASONS, wusoolReasonLabel, type Customer, type KhataEntry } from "@/lib/db";
 
 type SaleRow = { id: number; total: number; customer_id: number | null; type: string; created_at: string };
 type ItemRow = { sale_id: number; product_name: string; qty: number; price: number; unit_label?: string; unit_factor?: number; imei?: string; imei2?: string };
-
 type CustomerFull = Customer & {
   sales: (SaleRow & { items: ItemRow[] })[];
   wusool: KhataEntry[];
@@ -23,24 +23,15 @@ function imeiLabel(imei?: string, imei2?: string): string {
   if (b) return `IMEI 2: ${b}`;
   return "";
 }
-
-// ✅ CHECKED + FIXED — Time 12-hour me: 09:13:47 PM (24-hour nahi: 21:13:47)
 function fmtDT(d: string): string {
   const dt = new Date(d);
   if (isNaN(dt.getTime())) return d;
-  return dt.toLocaleString("en-GB", {
-    day: "2-digit", month: "2-digit", year: "numeric",
-    hour: "2-digit", minute: "2-digit", second: "2-digit",
-    hour12: true,
-  });
+  return dt.toLocaleString("en-GB", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true });
 }
-
 function isLockedEntry(note?: string): boolean {
   const n = (note || "").trim();
   return n.startsWith("Qist Sale") || n.startsWith("Qist ") || n.startsWith("Advance") || n.startsWith("Return");
 }
-
-// ✅ WhatsApp Share — 03xx -> 92 3xx
 function waNumber(phone?: string): string {
   let p = (phone || "").replace(/\D/g, "");
   if (!p) return "";
@@ -48,31 +39,41 @@ function waNumber(phone?: string): string {
   if (p.length === 10) return "92" + p;
   return p;
 }
+// ✅ Excel helpers — same jaisa Cash / Qarz page me hai
+function excelPhone(p?: string) { return (p || "").replace(/\D/g, ""); }
+function excelDate(d?: string) { return (d || "").slice(0, 10); }
+async function downloadExcel(filename: string, rows: Record<string, string | number>[]) {
+  if (rows.length === 0) return alert("Export ke liye koi data nahi hai");
+  const headers = Object.keys(rows[0]);
+  const widths: Record<string, number> = {
+    "Naam": 150, "Phone": 140, "CNIC": 140, "Date": 115,
+    "Type": 130, "Reason / Wajah": 280, "Amount": 110,
+    "Total Bill": 120, "Total Wusool": 120, "Baqi": 110, "Status": 90,
+  };
+  const esc = (v: string | number) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const cols = headers.map((h) => `<col width="${widths[h] || 120}">`).join("");
+  const head = headers.map((h) => `<th style="background:#0f172a;color:#fff;font-weight:bold;padding:6px;border:1px solid #999;text-align:left;">${esc(h)}</th>`).join("");
+  const body = rows.map((r) => `<tr>${headers.map((h) => {
+    const isText = h === "Phone" || h === "CNIC" || h === "Date";
+    return `<td style="padding:6px;border:1px solid #ccc;${isText ? "mso-number-format:\\@;" : ""}">${esc(r[h])}</td>`;
+  }).join("")}</tr>`).join("");
+  const html = `<html><head><meta charset="utf-8"></head><body><table><colgroup>${cols}</colgroup><tr>${head}</tr>${body}</table></body></html>`;
+  try {
+    const path = await invoke<string>("export_csv", { filename: `${filename}-${new Date().toISOString().slice(0, 10)}.xls`, content: html });
+    alert(`✅ Excel save ho gayi:\n${path}\nAb kholo — sab columns poore dikhenge`);
+  } catch (e) {
+    if (String(e) === "Cancelled") return;
+    alert("Fail: " + String(e));
+  }
+}
 
 async function shareKhataWhatsApp(c: CustomerFull) {
   const num = waNumber(c.phone);
   if (!num) return alert("Is customer ka Phone number nahi hai");
-  const items = c.sales.flatMap((s) => s.items)
-    .map((it) => `• ${it.product_name} x${it.qty} — Rs ${(it.price * it.qty).toLocaleString()}`)
-    .join("\n");
-  const msg =
-`Assalam-o-Alaikum ${c.name} — ${SHOP.name}
-📒 Aapka Khata:
-
-${items || "Purana Udhar — Diary se"}
-
-Total Bill: Rs ${c.totalBill.toLocaleString()}
-Total Wusool: Rs ${c.totalPaid.toLocaleString()}
-*Baqi Udhar: Rs ${c.total_udhar.toLocaleString()}*
-
-Shukriya — ${SHOP.owner} (${SHOP.phone})`;
-
-  const url = `https://wa.me/${num}?text=${encodeURIComponent(msg)}`;
-  try {
-    await openUrl(url); // ✅ Tauri me yehi chalega
-  } catch (e) {
-    alert("WhatsApp nahi khula: " + String(e));
-  }
+  const items = c.sales.flatMap((s) => s.items).map((it) => `• ${it.product_name} x${it.qty} — Rs ${(it.price * it.qty).toLocaleString()}`).join("\n");
+  const msg = `Assalam-o-Alaikum ${c.name} — ${SHOP.name}\n📒 Aapka Khata:\n\n${items || "Purana Udhar — Diary se"}\n\nTotal Bill: Rs ${c.totalBill.toLocaleString()}\nTotal Wusool: Rs ${c.totalPaid.toLocaleString()}\n*Baqi Udhar: Rs ${c.total_udhar.toLocaleString()}*\n\nShukriya — ${SHOP.owner} (${SHOP.phone})`;
+  try { await openUrl(`https://wa.me/${num}?text=${encodeURIComponent(msg)}`); }
+  catch (e) { alert("WhatsApp nahi khula: " + String(e)); }
 }
 
 export default function CustomersPage() {
@@ -84,7 +85,7 @@ export default function CustomersPage() {
   const [search, setSearch] = useState("");
   const [printing, setPrinting] = useState(false);
   const [paying, setPaying] = useState<number | null>(null);
-
+  const [exporting, setExporting] = useState(false);
   const [showOld, setShowOld] = useState(false);
   const [oldName, setOldName] = useState("");
   const [oldPhone, setOldPhone] = useState("");
@@ -96,12 +97,10 @@ export default function CustomersPage() {
   const [oldNote, setOldNote] = useState("");
   const [oldDate, setOldDate] = useState("");
   const [savingOld, setSavingOld] = useState(false);
-
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editAmount, setEditAmount] = useState("");
   const [editNote, setEditNote] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
-
   const [pendingOld, setPendingOld] = useState(false);
   const [pendingDeleteEntry, setPendingDeleteEntry] = useState<{ id: number; amount: number; note?: string } | null>(null);
   const [deletingEntry, setDeletingEntry] = useState(false);
@@ -117,19 +116,12 @@ export default function CustomersPage() {
     const items: ItemRow[] = [];
     for (let i = 0; i < saleIds.length; i += 900) {
       const chunk = saleIds.slice(i, i + 900);
-      const rows = await db.select<ItemRow[]>(
-        `SELECT * FROM sale_items WHERE sale_id IN (${chunk.map((_, j) => `$${j + 1}`).join(",")})`,
-        chunk
-      );
+      const rows = await db.select<ItemRow[]>(`SELECT * FROM sale_items WHERE sale_id IN (${chunk.map((_, j) => `$${j + 1}`).join(",")})`, chunk);
       items.push(...rows);
     }
     const khata = await db.select<KhataEntry[]>("SELECT * FROM khata ORDER BY id DESC");
     const itemsBySale = new Map<number, ItemRow[]>();
-    for (const it of items) {
-      const arr = itemsBySale.get(it.sale_id) ?? [];
-      arr.push(it);
-      itemsBySale.set(it.sale_id, arr);
-    }
+    for (const it of items) { const arr = itemsBySale.get(it.sale_id) ?? []; arr.push(it); itemsBySale.set(it.sale_id, arr); }
     const salesByCust = new Map<number, (SaleRow & { items: ItemRow[] })[]>();
     for (const s of sales) {
       if (s.customer_id == null) continue;
@@ -138,29 +130,58 @@ export default function CustomersPage() {
       salesByCust.set(s.customer_id, arr);
     }
     const khataByCust = new Map<number, KhataEntry[]>();
-    for (const k of khata) {
-      const arr = khataByCust.get(k.customer_id) ?? [];
-      arr.push(k);
-      khataByCust.set(k.customer_id, arr);
-    }
-    const full: CustomerFull[] = custs
-      .map((c) => {
-        const mySales = salesByCust.get(c.id) ?? [];
-        const myKhata = (khataByCust.get(c.id) ?? []).filter((k) => k.reason !== "cash_udhar");
-        const totalBill = myKhata.filter((k) => k.type === "udhar").reduce((a, k) => a + k.amount, 0);
-        const myWusool = myKhata.filter((k) => (k.type === "paid" || k.type === "wusool") && !k.note?.startsWith("Return"));
-        const udharEntries = myKhata.filter((k) => k.type === "udhar");
-        const myReturns = myKhata.filter((k) => k.note?.startsWith("Return"));
-        const totalPaid = myWusool.reduce((a, k) => a + k.amount, 0);
-        const allPaid = myKhata.filter((k) => k.type === "paid" || k.type === "wusool").reduce((a, k) => a + k.amount, 0);
-        const khataUdhar = Math.max(0, totalBill - allPaid);
-        return { ...c, total_udhar: khataUdhar, sales: mySales, wusool: myWusool, returns: myReturns, udharEntries, totalBill, totalPaid };
-      })
-      .filter((c) => c.udharEntries.length > 0 || c.wusool.length > 0 || c.returns.length > 0);
+    for (const k of khata) { const arr = khataByCust.get(k.customer_id) ?? []; arr.push(k); khataByCust.set(k.customer_id, arr); }
+    const full: CustomerFull[] = custs.map((c) => {
+      const mySales = salesByCust.get(c.id) ?? [];
+      const myKhata = (khataByCust.get(c.id) ?? []).filter((k) => k.reason !== "cash_udhar");
+      const totalBill = myKhata.filter((k) => k.type === "udhar").reduce((a, k) => a + k.amount, 0);
+      const myWusool = myKhata.filter((k) => (k.type === "paid" || k.type === "wusool") && !k.note?.startsWith("Return"));
+      const udharEntries = myKhata.filter((k) => k.type === "udhar");
+      const myReturns = myKhata.filter((k) => k.note?.startsWith("Return"));
+      const totalPaid = myWusool.reduce((a, k) => a + k.amount, 0);
+      const allPaid = myKhata.filter((k) => k.type === "paid" || k.type === "wusool").reduce((a, k) => a + k.amount, 0);
+      const khataUdhar = Math.max(0, totalBill - allPaid);
+      return { ...c, total_udhar: khataUdhar, sales: mySales, wusool: myWusool, returns: myReturns, udharEntries, totalBill, totalPaid };
+    }).filter((c) => c.udharEntries.length > 0 || c.wusool.length > 0 || c.returns.length > 0);
     setList(full);
   }
-// eslint-disable-next-line react-hooks/set-state-in-effect
+  // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); }, []);
+
+  const totalUdhar = list.reduce((s, c) => s + c.total_udhar, 0);
+  const pendingCount = list.filter((c) => c.total_udhar > 0).length;
+  const paidCount = list.filter((c) => c.total_udhar <= 0 && c.totalBill > 0).length;
+  const q = search.trim().toLowerCase();
+  const filtered = !q ? list : list.filter((c) => c.name.toLowerCase().includes(q) || (c.phone || "").includes(q) || (c.cnic || "").includes(q) || String(c.id).includes(q) || c.sales.some((s) => s.items.some((it) => (it.imei || "").toLowerCase().includes(q) || (it.imei2 || "").toLowerCase().includes(q) || it.product_name.toLowerCase().includes(q))));
+
+  // ✅ NAYA — Khata Excel — filtered list hi jayegi
+  async function exportKhata() {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const rows: Record<string, string | number>[] = [];
+      for (const c of filtered) {
+        // ✅ Har Udhar entry
+        for (const u of c.udharEntries) {
+          rows.push({ "Naam": c.name, "Phone": excelPhone(c.phone), "CNIC": excelPhone(c.cnic), "Date": excelDate(u.created_at), "Type": "Udhar", "Reason / Wajah": `${wusoolReasonLabel(u.reason)}${u.note ? ` - ${u.note}` : ""}`, "Amount": u.amount, "Total Bill": c.totalBill, "Total Wusool": c.totalPaid, "Baqi": c.total_udhar, "Status": c.total_udhar <= 0 ? "clear" : "pending" });
+        }
+        // ✅ Har Wusool entry
+        for (const w of c.wusool) {
+          const noteText = (w.note || "").replace("Payment Received - ", "").replace("Payment Received", "").trim();
+          rows.push({ "Naam": c.name, "Phone": excelPhone(c.phone), "CNIC": excelPhone(c.cnic), "Date": excelDate(w.created_at), "Type": "Wusool", "Reason / Wajah": `${wusoolReasonLabel(w.reason)}${noteText ? ` - ${noteText}` : ""}`, "Amount": w.amount, "Total Bill": c.totalBill, "Total Wusool": c.totalPaid, "Baqi": c.total_udhar, "Status": c.total_udhar <= 0 ? "clear" : "pending" });
+        }
+        // ✅ Har Return entry
+        for (const r of c.returns) {
+          rows.push({ "Naam": c.name, "Phone": excelPhone(c.phone), "CNIC": excelPhone(c.cnic), "Date": excelDate(r.created_at), "Type": "Return", "Reason / Wajah": r.note || "", "Amount": -r.amount, "Total Bill": c.totalBill, "Total Wusool": c.totalPaid, "Baqi": c.total_udhar, "Status": c.total_udhar <= 0 ? "clear" : "pending" });
+        }
+        // ✅ Agar koi entry nahi, phir bhi summary line
+        if (c.udharEntries.length === 0 && c.wusool.length === 0 && c.returns.length === 0) {
+          rows.push({ "Naam": c.name, "Phone": excelPhone(c.phone), "CNIC": excelPhone(c.cnic), "Date": "", "Type": "Khata Summary", "Reason / Wajah": "", "Amount": 0, "Total Bill": c.totalBill, "Total Wusool": c.totalPaid, "Baqi": c.total_udhar, "Status": c.total_udhar <= 0 ? "clear" : "pending" });
+        }
+      }
+      await downloadExcel("Khata-Report", rows);
+    } finally { setExporting(false); }
+  }
 
   function addOldKhata() {
     if (savingOld) return;
@@ -181,7 +202,6 @@ export default function CustomersPage() {
     } catch (e) { alert("Fail: " + String(e)); }
     finally { setSavingOld(false); }
   }
-
   function handleDeleteEntry(id: number, amount: number, note?: string) {
     if (isLockedEntry(note)) return alert("🔒 Ye Qist / Advance / Return ki entry hai — is ko Khata se Edit / Delete nahi kar sakte.");
     setPendingDeleteEntry({ id, amount, note });
@@ -193,7 +213,6 @@ export default function CustomersPage() {
     catch (e) { alert("Fail: " + String(e)); }
     finally { setDeletingEntry(false); }
   }
-
   async function handleSaveEdit(id: number) {
     if (savingEdit) return;
     if (!editAmount || Number(editAmount) <= 0) return alert("Sahi amount likho");
@@ -202,13 +221,7 @@ export default function CustomersPage() {
     catch (e) { alert("Fail: " + String(e)); }
     finally { setSavingEdit(false); }
   }
-
-  function startEdit(entry: KhataEntry) {
-    setEditingId(entry.id);
-    setEditAmount(String(entry.amount));
-    setEditNote(entry.note || "");
-  }
-
+  function startEdit(entry: KhataEntry) { setEditingId(entry.id); setEditAmount(String(entry.amount)); setEditNote(entry.note || ""); }
   function addPayment(id: number, amount: number, current: number) {
     if (paying !== null) return;
     if (!amount || amount <= 0) return alert("Wusool amount likho");
@@ -227,18 +240,13 @@ export default function CustomersPage() {
     try {
       const remaining = await addKhataPayment(id, amount, reason, detail);
       setPendingPayment(null);
-      setPay((prev) => ({ ...prev, [id]: "" }));
-      setPayReason((prev) => ({ ...prev, [id]: "" }));
-      setPayDetail((prev) => ({ ...prev, [id]: "" }));
+      setPay((prev) => ({ ...prev, [id]: "" })); setPayReason((prev) => ({ ...prev, [id]: "" })); setPayDetail((prev) => ({ ...prev, [id]: "" }));
       alert(`✅ Rs ${amount} Wusool ho gaya — ${label} — Baqi Rs ${remaining}`);
       void load();
     } catch (e) { alert("Wusool fail: " + String(e)); }
     finally { setPaying(null); }
   }
-
-  function handleDeleteCustomer(id: number, name: string) {
-    setPendingDeleteCustomer({ id, name });
-  }
+  function handleDeleteCustomer(id: number, name: string) { setPendingDeleteCustomer({ id, name }); }
   async function doDeleteCustomer() {
     if (!pendingDeleteCustomer || deletingCustomer) return;
     setDeletingCustomer(true);
@@ -246,7 +254,6 @@ export default function CustomersPage() {
     catch (err) { alert("Delete failed: " + String(err)); }
     finally { setDeletingCustomer(false); }
   }
-
   async function printCustomer(c: CustomerFull) {
     if (printing) return;
     setPrinting(true);
@@ -280,17 +287,14 @@ export default function CustomersPage() {
     setPrinting(false);
   }
 
-  const totalUdhar = list.reduce((s, c) => s + c.total_udhar, 0);
-  const pendingCount = list.filter((c) => c.total_udhar > 0).length;
-  const paidCount = list.filter((c) => c.total_udhar <= 0 && c.totalBill > 0).length;
-  const q = search.trim().toLowerCase();
-  const filtered = !q ? list : list.filter((c) => c.name.toLowerCase().includes(q) || (c.phone || "").includes(q) || (c.cnic || "").includes(q) || String(c.id).includes(q) || c.sales.some((s) => s.items.some((it) => (it.imei || "").toLowerCase().includes(q) || (it.imei2 || "").toLowerCase().includes(q) || it.product_name.toLowerCase().includes(q))));
-
   return (
     <div className="p-6 max-w-4xl mx-auto w-full">
       <div className="bg-white rounded-2xl border px-5 py-4 flex justify-between items-center">
         <div><h1 className="font-black flex items-center gap-2">📒 {SHOP.name} - Khata - Lena Hai</h1><p className="text-xs text-slate-500 mt-0.5">{pendingCount} pending • {paidCount} paid • Total {list.length}</p></div>
-        <span className="font-black text-blue-500">Rs {totalUdhar.toLocaleString()}</span>
+        <div className="flex items-center gap-2 shrink-0">
+          <span className="font-black text-blue-500">Rs {totalUdhar.toLocaleString()}</span>
+          <button onClick={() => void exportKhata()} disabled={exporting} className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">{exporting ? "⏳ Saving..." : "📥 Excel"}</button>
+        </div>
       </div>
       <input className="w-full bg-white border px-4 py-3 rounded-xl mt-3 outline-none focus:ring-2 focus:ring-blue-500 text-sm" placeholder="🔍 Search customer / CNIC / phone / IMEI 1 / IMEI 2 / mobile..." value={search} onChange={(e) => setSearch(e.target.value)} />
       <button onClick={() => setShowOld(!showOld)} className="w-full bg-amber-500 hover:bg-amber-600 text-white py-3 rounded-xl font-black mt-3 text-sm">{showOld ? "✕ Band Karo" : "➕ Purana Udhar Add Karo — Diary / Copy wala"}</button>
@@ -310,7 +314,6 @@ export default function CustomersPage() {
           <button onClick={() => addOldKhata()} disabled={savingOld} className="w-full bg-slate-900 text-white py-3 rounded-lg font-black text-sm disabled:opacity-50">{savingOld ? "⏳ Saving..." : "✅ Save Purana Udhar"}</button>
         </div>
       )}
-
       <div className="space-y-3 mt-3">
         {filtered.map((c) => (
           <div key={c.id} className="bg-white rounded-2xl border overflow-hidden">
@@ -374,62 +377,10 @@ export default function CustomersPage() {
         ))}
       </div>
       {filtered.length === 0 && (<div className="bg-white rounded-2xl border p-10 text-center mt-3"><p className="text-4xl">📒</p><p className="font-bold mt-2">Koi Khata nahi mila</p><p className="text-slate-500 text-sm">Purana Udhar upar wale button se add karo, ya Sale Page → Udhar → Naam likh ke Sale karo — Yahan auto Khata ban jayega.</p><a href="/dashboard/sales" className="inline-block bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm mt-3">→ POS Sale pe jao</a></div>)}
-
-      {pendingOld && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
-            <p className="text-4xl text-center">📒</p>
-            <p className="font-black text-center mt-2 text-lg">{oldName} ka Rs {oldAmount} purana udhar add karna hai?</p>
-            <p className="text-slate-500 text-sm text-center mt-1">{oldPhone ? `Phone: ${oldPhone}` : ""} {oldNote ? `• ${oldNote}` : ""}</p>
-            <div className="flex gap-2 mt-4">
-              <button onClick={() => setPendingOld(false)} disabled={savingOld} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
-              <button onClick={() => void doAddOldKhata()} disabled={savingOld} className="flex-1 bg-amber-500 text-white py-3 rounded-xl font-bold disabled:opacity-50">{savingOld ? "⏳ Saving..." : "✅ Haan, Add Karo"}</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {pendingDeleteEntry && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
-            <p className="text-4xl text-center">⚠️</p>
-            <p className="font-black text-center mt-2 text-lg">Ye Wusool entry delete karni hai?</p>
-            <p className="text-slate-500 text-sm text-center mt-1">Rs {pendingDeleteEntry.amount} • Baqi hisaab auto theek ho jayega</p>
-            <div className="flex gap-2 mt-4">
-              <button onClick={() => setPendingDeleteEntry(null)} disabled={deletingEntry} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
-              <button onClick={() => void doDeleteEntry()} disabled={deletingEntry} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{deletingEntry ? "⏳ Deleting..." : "🗑️ Haan, Delete Karo"}</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {pendingPayment && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
-            <p className="text-4xl text-center">💰</p>
-            <p className="font-black text-center mt-2 text-lg">Rs {pendingPayment.amount} Wusool karna hai?</p>
-            <p className="text-slate-500 text-sm text-center mt-1">Reason: {pendingPayment.label}{pendingPayment.detail ? ` - ${pendingPayment.detail}` : ""}<br />Baqi Rs {pendingPayment.current - pendingPayment.amount} reh jayega</p>
-            <div className="flex gap-2 mt-4">
-              <button onClick={() => setPendingPayment(null)} disabled={paying !== null} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
-              <button onClick={() => void doAddPayment()} disabled={paying !== null} className="flex-1 bg-blue-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{paying !== null ? "⏳ Saving..." : "✅ Haan, Wusool Karo"}</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {pendingDeleteCustomer && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
-            <p className="text-4xl text-center">⚠️</p>
-            <p className="font-black text-center mt-2 text-lg">{pendingDeleteCustomer.name} ka Khata DELETE karna hai?</p>
-            <p className="text-slate-500 text-sm text-center mt-1">Customer + Khata History delete ho jayega. Sales History (Bills) delete NAHI hogi. Pakka?</p>
-            <div className="flex gap-2 mt-4">
-              <button onClick={() => setPendingDeleteCustomer(null)} disabled={deletingCustomer} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
-              <button onClick={() => void doDeleteCustomer()} disabled={deletingCustomer} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{deletingCustomer ? "⏳ Deleting..." : "🗑️ Haan, Delete Karo"}</button>
-            </div>
-          </div>
-        </div>
-      )}
+      {pendingOld && (<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"><div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4"><p className="text-4xl text-center">📒</p><p className="font-black text-center mt-2 text-lg">{oldName} ka Rs {oldAmount} purana udhar add karna hai?</p><p className="text-slate-500 text-sm text-center mt-1">{oldPhone ? `Phone: ${oldPhone}` : ""} {oldNote ? `• ${oldNote}` : ""}</p><div className="flex gap-2 mt-4"><button onClick={() => setPendingOld(false)} disabled={savingOld} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button><button onClick={() => void doAddOldKhata()} disabled={savingOld} className="flex-1 bg-amber-500 text-white py-3 rounded-xl font-bold disabled:opacity-50">{savingOld ? "⏳ Saving..." : "✅ Haan, Add Karo"}</button></div></div></div>)}
+      {pendingDeleteEntry && (<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"><div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4"><p className="text-4xl text-center">⚠️</p><p className="font-black text-center mt-2 text-lg">Ye Wusool entry delete karni hai?</p><p className="text-slate-500 text-sm text-center mt-1">Rs {pendingDeleteEntry.amount} • Baqi hisaab auto theek ho jayega</p><div className="flex gap-2 mt-4"><button onClick={() => setPendingDeleteEntry(null)} disabled={deletingEntry} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button><button onClick={() => void doDeleteEntry()} disabled={deletingEntry} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{deletingEntry ? "⏳ Deleting..." : "🗑️ Haan, Delete Karo"}</button></div></div></div>)}
+      {pendingPayment && (<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"><div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4"><p className="text-4xl text-center">💰</p><p className="font-black text-center mt-2 text-lg">Rs {pendingPayment.amount} Wusool karna hai?</p><p className="text-slate-500 text-sm text-center mt-1">Reason: {pendingPayment.label}{pendingPayment.detail ? ` - ${pendingPayment.detail}` : ""}<br />Baqi Rs {pendingPayment.current - pendingPayment.amount} reh jayega</p><div className="flex gap-2 mt-4"><button onClick={() => setPendingPayment(null)} disabled={paying !== null} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button><button onClick={() => void doAddPayment()} disabled={paying !== null} className="flex-1 bg-blue-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{paying !== null ? "⏳ Saving..." : "✅ Haan, Wusool Karo"}</button></div></div></div>)}
+      {pendingDeleteCustomer && (<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"><div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4"><p className="text-4xl text-center">⚠️</p><p className="font-black text-center mt-2 text-lg">{pendingDeleteCustomer.name} ka Khata DELETE karna hai?</p><p className="text-slate-500 text-sm text-center mt-1">Customer + Khata History delete ho jayega. Sales History (Bills) delete NAHI hogi. Pakka?</p><div className="flex gap-2 mt-4"><button onClick={() => setPendingDeleteCustomer(null)} disabled={deletingCustomer} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button><button onClick={() => void doDeleteCustomer()} disabled={deletingCustomer} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{deletingCustomer ? "⏳ Deleting..." : "🗑️ Haan, Delete Karo"}</button></div></div></div>)}
     </div>
   );
 }

@@ -1,20 +1,16 @@
 "use client";
 import { useEffect, useState } from "react";
-import { getDb, addMyDebt, payMyDebt, updateMyDebt, deleteMyDebt, deleteDebtPayment, updateDebtPayment, SHOP, WUSOOL_REASONS, wusoolReasonLabel, type MyDebt } from "@/lib/db";
+import { getDb, addMyDebt, addMoreToMyDebt, payMyDebt, updateMyDebt, deleteMyDebt, deleteDebtPayment, updateDebtPayment, SHOP, WUSOOL_REASONS, wusoolReasonLabel, type MyDebt } from "@/lib/db";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { invoke } from "@tauri-apps/api/core";
 
 type DebtWithPayments = MyDebt & { payments: { id: number; amount: number; note: string; created_at: string }[] };
 
 function fmtDT(d: string): string {
   const dt = new Date(d);
   if (isNaN(dt.getTime())) return d;
-  return dt.toLocaleString("en-GB", {
-    day: "2-digit", month: "2-digit", year: "numeric",
-    hour: "2-digit", minute: "2-digit", second: "2-digit",
-    hour12: true,
-  });
+  return dt.toLocaleString("en-GB", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true });
 }
-
 function waNumber(phone?: string): string {
   let p = (phone || "").replace(/\D/g, "");
   if (!p) return "";
@@ -22,27 +18,53 @@ function waNumber(phone?: string): string {
   if (p.length === 10) return "92" + p;
   return p;
 }
-
+function excelPhone(p?: string) {
+  return (p || "").replace(/\D/g, ""); // Bas saaf number, HTML wala mso-number-format Text bana dega
+}
+function excelDate(d?: string) {
+  return (d || "").slice(0, 10); // 2026-12-08
+}
+function paymentLabel(note: string): { text: string; isAurLiya: boolean } {
+  if ((note || "").startsWith("AUR_LIYA:")) return { text: note.replace("AUR_LIYA:", "").trim() || "Qarz barhaya", isAurLiya: true };
+  return { text: note === "Payment diya" ? "📒 Purana - Reason nahi likha tha" : note, isAurLiya: false };
+}
+// ✅ Asli Excel — width + wrap ke saath, kuch kate ga nahi
+async function downloadExcel(filename: string, rows: Record<string, string | number>[]) {
+  if (rows.length === 0) return alert("Export ke liye koi data nahi hai");
+  const headers = Object.keys(rows[0]);
+  // ✅ Column widths — Excel khulte hi sahi dikhega
+  const widths: Record<string, number> = {
+    "Naam": 150, "Phone": 140, "CNIC": 140, "Date": 115,
+    "Type": 130, "Reason / Wajah": 280, "Amount": 110,
+    "Total Dena Tha": 120, "De Diya": 110, "Baqi Dena Hai": 120,
+    "Total Diya": 110, "Total Wusool": 120, "Cash Baqi": 110, "Status": 90,
+  };
+  const esc = (v: string | number) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const cols = headers.map((h) => `<col width="${widths[h] || 120}">`).join("");
+  const head = headers.map((h) => `<th style="background:#0f172a;color:#fff;font-weight:bold;padding:6px;border:1px solid #999;text-align:left;">${esc(h)}</th>`).join("");
+  const body = rows.map((r) => `<tr>${headers.map((h) => {
+    const isText = h === "Phone" || h === "CNIC" || h === "Date";
+    // ✅ Phone / Date ko Text force karo — 7.66E+08 aur ####### nahi aayega
+    return `<td style="padding:6px;border:1px solid #ccc;${isText ? "mso-number-format:\\@;" : ""}">${esc(r[h])}</td>`;
+  }).join("")}</tr>`).join("");
+  const html = `<html><head><meta charset="utf-8"></head><body><table><colgroup>${cols}</colgroup><tr>${head}</tr>${body}</table></body></html>`;
+  try {
+    const path = await invoke<string>("export_csv", {
+      filename: `${filename}-${new Date().toISOString().slice(0, 10)}.xls`,
+      content: html,
+    });
+    alert(`✅ Excel save ho gayi:\n${path}\nAb kholo — sab columns poore dikhenge`);
+  } catch (e) {
+    if (String(e) === "Cancelled") return;
+    alert("Fail: " + String(e));
+  }
+}
 async function shareMyQarzWhatsApp(d: DebtWithPayments) {
   const num = waNumber(d.phone);
   if (!num) return alert("Is bande ka Phone number nahi hai");
-  const msg =
-`Assalam-o-Alaikum ${d.person_name} — ${SHOP.name}
-💸 Mera Qarz Hisab:
-
-Wajah: ${d.reason}
-Total Dena Tha: Rs ${d.total_amount.toLocaleString()}
-De Diya: Rs ${d.paid_amount.toLocaleString()}
-*Abhi Baqi Dena Hai: Rs ${d.remaining.toLocaleString()}*
-${d.due_date ? `Due Date: ${d.due_date}` : ""}
-${d.status === "clear" ? `✅ Qarz Clear ho gaya — Shukriya!` : `InshaAllah jald de dunga.`}
-
-Shukriya — ${SHOP.owner} (${SHOP.phone})`;
-  try {
-    await openUrl(`https://wa.me/${num}?text=${encodeURIComponent(msg)}`);
-  } catch (e) {
-    alert("WhatsApp nahi khula: " + String(e));
-  }
+  const msg = `Assalam-o-Alaikum ${d.person_name} — ${SHOP.name}\n💸 Mera Qarz Hisab:\n\nWajah: ${d.reason}\nTotal Dena Tha: Rs ${d.total_amount.toLocaleString()}\nDe Diya: Rs ${d.paid_amount.toLocaleString()}\n*Abhi Baqi Dena Hai: Rs ${d.remaining.toLocaleString()}*\n${d.due_date ? `Due Date: ${d.due_date}` : ""}\n${d.status === "clear" ? `✅ Qarz Clear ho gaya — Shukriya!` : `InshaAllah jald de dunga.`}\n\nShukriya — ${SHOP.owner} (${SHOP.phone})`;
+  try { await openUrl(`https://wa.me/${num}?text=${encodeURIComponent(msg)}`); }
+  catch (e) { alert("WhatsApp nahi khula: " + String(e)); }
 }
 
 export default function MyDebtsPage() {
@@ -55,19 +77,19 @@ export default function MyDebtsPage() {
   const [payReason, setPayReason] = useState<Record<number, string>>({});
   const [payDetail, setPayDetail] = useState<Record<number, string>>({});
   const [expanded, setExpanded] = useState<number | null>(null);
-
   const [personName, setPersonName] = useState("");
   const [phone, setPhone] = useState("");
   const [type, setType] = useState("supplier");
   const [reason, setReason] = useState("");
   const [totalAmount, setTotalAmount] = useState("");
   const [dueDate, setDueDate] = useState("");
-
   const [pendingSave, setPendingSave] = useState(false);
   const [pendingPay, setPendingPay] = useState<{ d: MyDebt; amt: number; note: string; label: string } | null>(null);
   const [paying, setPaying] = useState(false);
-
-  // ✅ UPDATE — Edit / Delete states
+  const [moreAmt, setMoreAmt] = useState<Record<number, string>>({});
+  // ✅ NAYA — Aur Liya Reason = Manual, user khud likhega
+  const [moreReasonDetail, setMoreReasonDetail] = useState<Record<number, string>>({});
+  const [addingMore, setAddingMore] = useState<number | null>(null);
   const [editingDebt, setEditingDebt] = useState<number | null>(null);
   const [editDebtAmount, setEditDebtAmount] = useState("");
   const [editDebtReason, setEditDebtReason] = useState("");
@@ -80,6 +102,7 @@ export default function MyDebtsPage() {
   const [savingPayEdit, setSavingPayEdit] = useState(false);
   const [pendingDeletePayment, setPendingDeletePayment] = useState<{ id: number; amount: number } | null>(null);
   const [deletingPayment, setDeletingPayment] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   async function load() {
     const db = await getDb();
@@ -89,6 +112,48 @@ export default function MyDebtsPage() {
   }
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); }, []);
+
+  const q = search.trim().toLowerCase();
+  const filtered = list.filter((d) => {
+    if (filter !== "all" && d.status !== filter) return false;
+    if (!q) return true;
+    return d.person_name.toLowerCase().includes(q) || d.reason.toLowerCase().includes(q) || (d.phone || "").includes(q);
+  });
+
+  // ✅ FIXED — Excel — same columns har row me, Status me amount nahi
+  async function exportDebts() {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const rows: Record<string, string | number>[] = [];
+      for (const d of filtered) {
+        rows.push({ "Naam": d.person_name, "Phone": excelPhone(d.phone), "Date": excelDate(d.due_date), "Type": "Qarz Summary", "Reason / Wajah": d.reason, "Amount": d.total_amount, "De Diya": d.paid_amount, "Baqi Dena Hai": d.remaining, "Status": d.status });
+        for (const p of d.payments) {
+          const lbl = paymentLabel(p.note);
+          rows.push({ "Naam": d.person_name, "Phone": excelPhone(d.phone), "Date": excelDate(p.created_at), "Type": lbl.isAurLiya ? "Aur Liya" : "Payment Diya", "Reason / Wajah": lbl.text, "Amount": p.amount, "De Diya": d.paid_amount, "Baqi Dena Hai": d.remaining, "Status": d.status });
+        }
+      }
+      await downloadExcel("Mera-Qarz-Report", rows);
+    } finally { setExporting(false); }
+  }
+
+  // ✅ FIXED — Aur Liya — Reason manual, auto nahi
+  async function doAddMore(d: MyDebt) {
+    if (addingMore !== null) return;
+    const amt = Number(moreAmt[d.id] || 0);
+    if (!amt || amt <= 0) return alert("Pehle raqam likho — e.g. 20000");
+    const reasonText = (moreReasonDetail[d.id] || "").trim();
+    if (!reasonText) return alert("⚠️ Reason likho — Kya liya? e.g. 1 iPhone 13 liya");
+    setAddingMore(d.id);
+    try {
+      await addMoreToMyDebt(d.id, amt, reasonText);
+      setMoreAmt((m) => ({ ...m, [d.id]: "" }));
+      setMoreReasonDetail((m) => ({ ...m, [d.id]: "" }));
+      alert(`✅ ${d.person_name} se aur Rs ${amt.toLocaleString()} liya — Reason: ${reasonText} — Total ab Rs ${(d.total_amount + amt).toLocaleString()}`);
+      void load();
+    } catch (e) { alert("Fail: " + String(e)); }
+    finally { setAddingMore(null); }
+  }
 
   function save() {
     if (saving) return;
@@ -105,12 +170,10 @@ export default function MyDebtsPage() {
       alert(`✅ Qarz add ho gaya — ${personName} ko Rs ${totalAmount} dena hai`);
       setPendingSave(false);
       setPersonName(""); setPhone(""); setType("supplier"); setReason(""); setTotalAmount(""); setDueDate("");
-      setShowForm(false);
-      void load();
+      setShowForm(false); void load();
     } catch (e) { alert("Fail: " + String(e)); }
     finally { setSaving(false); }
   }
-
   function doPay(d: MyDebt) {
     const amt = Number(payAmt[d.id] || 0);
     if (!amt || amt <= 0) return alert("Amount likho");
@@ -132,15 +195,11 @@ export default function MyDebtsPage() {
       await payMyDebt(d.id, amt, note);
       alert(`✅ Rs ${amt} de diya — ${label} — Baqi Rs ${d.remaining - amt}`);
       setPendingPay(null);
-      setPayAmt((m) => ({ ...m, [d.id]: "" }));
-      setPayReason((m) => ({ ...m, [d.id]: "" }));
-      setPayDetail((m) => ({ ...m, [d.id]: "" }));
+      setPayAmt((m) => ({ ...m, [d.id]: "" })); setPayReason((m) => ({ ...m, [d.id]: "" })); setPayDetail((m) => ({ ...m, [d.id]: "" }));
       void load();
     } catch (e) { alert("Fail: " + String(e)); }
     finally { setPaying(false); }
   }
-
-  // ✅ UPDATE — Qarz Edit / Delete
   async function doSaveDebtEdit(id: number) {
     if (savingDebtEdit) return;
     if (!editDebtAmount || Number(editDebtAmount) <= 0) return alert("Sahi amount likho");
@@ -161,8 +220,6 @@ export default function MyDebtsPage() {
     catch (e) { alert("Fail: " + String(e)); }
     finally { setDeletingDebt(false); }
   }
-
-  // ✅ UPDATE — Payment Edit / Delete
   async function doSavePayEdit(id: number) {
     if (savingPayEdit) return;
     if (!editPayAmount || Number(editPayAmount) <= 0) return alert("Sahi amount likho");
@@ -179,13 +236,6 @@ export default function MyDebtsPage() {
     finally { setDeletingPayment(false); }
   }
 
-  const q = search.trim().toLowerCase();
-  const filtered = list.filter((d) => {
-    if (filter !== "all" && d.status !== filter) return false;
-    if (!q) return true;
-    return d.person_name.toLowerCase().includes(q) || d.reason.toLowerCase().includes(q) || (d.phone || "").includes(q);
-  });
-
   const totalDena = list.filter((d) => d.status === "pending").reduce((a, d) => a + d.remaining, 0);
   const totalPaid = list.reduce((a, d) => a + d.paid_amount, 0);
   const pill = (active: boolean) => `px-4 py-1.5 rounded-full text-sm font-bold ${active ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600"}`;
@@ -193,25 +243,23 @@ export default function MyDebtsPage() {
 
   return (
     <div className="p-6 max-w-4xl mx-auto w-full">
-      <div className="flex justify-between items-start">
+      <div className="flex justify-between items-start gap-2">
         <div>
           <h1 className="text-2xl font-black">💸 Mera Qarz - Dena Hai — {SHOP.name}</h1>
           <p className="text-xs text-slate-500 mt-1">Total Dena Hai: <span className="text-red-600 font-black">Rs {totalDena.toLocaleString()}</span> • De diya: Rs {totalPaid.toLocaleString()} • Total {list.length}</p>
         </div>
-        <button onClick={() => setShowForm(!showForm)} className="bg-red-600 hover:bg-red-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm">{showForm ? "✕ Band Karo" : "➕ Naya Qarz Add Karo"}</button>
+        <div className="flex gap-2 shrink-0">
+          <button onClick={() => void exportDebts()} disabled={exporting} className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">{exporting ? "⏳ Saving..." : "📥 Excel"}</button>
+          <button onClick={() => setShowForm(!showForm)} className="bg-red-600 hover:bg-red-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm">{showForm ? "✕ Band Karo" : "➕ Naya Qarz"}</button>
+        </div>
       </div>
-
       {showForm && (
         <div className="bg-red-50 border border-red-200 p-4 rounded-2xl mt-4 space-y-3">
           <h3 className="font-black">➕ Naya Qarz — Kisko Dena Hai?</h3>
           <div className="grid grid-cols-2 gap-3">
             <input className={input} placeholder="👤 Naam * — e.g. Lahore Supplier" value={personName} onChange={(e) => setPersonName(e.target.value)} />
             <input className={input} placeholder="📞 Phone" value={phone} onChange={(e) => setPhone(e.target.value)} />
-            <select className={input} value={type} onChange={(e) => setType(e.target.value)}>
-              <option value="supplier">Supplier</option>
-              <option value="dost">Dost</option>
-              <option value="other">Other</option>
-            </select>
+            <select className={input} value={type} onChange={(e) => setType(e.target.value)}><option value="supplier">Supplier</option><option value="dost">Dost</option><option value="other">Other</option></select>
             <input className={input} placeholder="📅 Kab tak dena hai? (optional)" type="date" value={dueDate} onChange={(e) => setDueDate(e.target.value)} />
             <input className={`${input} col-span-2`} placeholder="📝 Kis cheez ka dena hai? * e.g. 2 iPhone liye the" value={reason} onChange={(e) => setReason(e.target.value)} />
             <input className={`${input} bg-white font-black col-span-2`} placeholder="💰 Kitna dena hai? * e.g. 50000" type="number" value={totalAmount} onChange={(e) => setTotalAmount(e.target.value)} />
@@ -219,7 +267,6 @@ export default function MyDebtsPage() {
           <button onClick={() => save()} disabled={saving} className="w-full bg-slate-900 text-white py-3 rounded-xl font-bold disabled:opacity-50">{saving ? "⏳ Saving..." : "✅ Qarz Save Karo"}</button>
         </div>
       )}
-
       <div className="bg-white rounded-2xl border p-4 mt-4">
         <div className="flex gap-2">
           <button onClick={() => setFilter("all")} className={pill(filter === "all")}>Sab</button>
@@ -228,7 +275,6 @@ export default function MyDebtsPage() {
         </div>
         <input className="w-full bg-slate-50 border px-4 py-3 rounded-xl mt-3 outline-none text-sm" placeholder="🔍 Search naam / wajah..." value={search} onChange={(e) => setSearch(e.target.value)} />
       </div>
-
       <div className="space-y-3 mt-4">
         {filtered.map((d) => (
           <div key={d.id} className="bg-white rounded-2xl border overflow-hidden">
@@ -242,7 +288,6 @@ export default function MyDebtsPage() {
             </div>
             {expanded === d.id && (
               <div className="px-5 pb-4 border-t pt-3">
-                {/* ✅ UPDATE — Main Qarz Edit / Delete */}
                 <div className="flex gap-2 mb-3">
                   <button onClick={() => { setEditingDebt(d.id); setEditDebtAmount(String(d.total_amount)); setEditDebtReason(d.reason); }} className="bg-white border px-3 py-1.5 rounded-lg text-xs font-bold">✏️ Qarz Edit Karo</button>
                   <button onClick={() => doDeleteDebt(d)} className="bg-white border border-red-200 text-red-600 px-3 py-1.5 rounded-lg text-xs font-bold">🗑️ Qarz Delete Karo</button>
@@ -257,27 +302,39 @@ export default function MyDebtsPage() {
                 )}
                 {d.payments.length > 0 && (
                   <div className="space-y-1 mb-3">
-                    {d.payments.map((p) => (
-                      <div key={p.id}>
-                        <div className="flex justify-between text-sm bg-emerald-50 rounded-lg px-3 py-2">
-                          <span className="text-emerald-700 font-bold">Rs {p.amount.toLocaleString()} diya • {p.note === "Payment diya" ? "📒 Purana - Reason nahi likha tha" : p.note}</span>
-                          <span className="text-xs text-slate-500 flex items-center gap-1">{fmtDT(p.created_at)}
-                            <button onClick={() => { setEditingPayment(p.id); setEditPayAmount(String(p.amount)); setEditPayNote(p.note); }} className="bg-white border px-2 py-0.5 rounded text-[10px] font-bold ml-1">✏️</button>
-                            <button onClick={() => setPendingDeletePayment({ id: p.id, amount: p.amount })} className="bg-white border border-red-200 text-red-600 px-2 py-0.5 rounded text-[10px] font-bold">🗑️</button>
-                          </span>
-                        </div>
-                        {editingPayment === p.id && (
-                          <div className="flex gap-1 mt-1 bg-white border rounded-lg p-2">
-                            <input type="number" value={editPayAmount} onChange={(e) => setEditPayAmount(e.target.value)} className="w-24 bg-slate-50 border px-2 py-1.5 rounded text-xs font-bold outline-none" />
-                            <input value={editPayNote} onChange={(e) => setEditPayNote(e.target.value)} placeholder="Note" className="flex-1 bg-slate-50 border px-2 py-1.5 rounded text-xs outline-none" />
-                            <button onClick={() => void doSavePayEdit(p.id)} disabled={savingPayEdit} className="bg-blue-600 text-white px-3 py-1.5 rounded text-xs font-bold disabled:opacity-50">{savingPayEdit ? "..." : "Save"}</button>
-                            <button onClick={() => setEditingPayment(null)} className="bg-white border px-2 py-1.5 rounded text-xs">Cancel</button>
+                    {d.payments.map((p) => {
+                      const lbl = paymentLabel(p.note);
+                      return (
+                        <div key={p.id}>
+                          <div className={`flex justify-between text-sm rounded-lg px-3 py-2 ${lbl.isAurLiya ? "bg-amber-50" : "bg-emerald-50"}`}>
+                            <span className={`font-bold ${lbl.isAurLiya ? "text-amber-700" : "text-emerald-700"}`}>{lbl.isAurLiya ? `➕ Aur Liya — Rs ${p.amount.toLocaleString()} — ${lbl.text}` : `Rs ${p.amount.toLocaleString()} diya • ${lbl.text}`}</span>
+                            <span className="text-xs text-slate-500 flex items-center gap-1">{fmtDT(p.created_at)}
+                              <button onClick={() => { setEditingPayment(p.id); setEditPayAmount(String(p.amount)); setEditPayNote(lbl.isAurLiya ? p.note.replace("AUR_LIYA:", "") : p.note); }} className="bg-white border px-2 py-0.5 rounded text-[10px] font-bold ml-1">✏️</button>
+                              <button onClick={() => setPendingDeletePayment({ id: p.id, amount: p.amount })} className="bg-white border border-red-200 text-red-600 px-2 py-0.5 rounded text-[10px] font-bold">🗑️</button>
+                            </span>
                           </div>
-                        )}
-                      </div>
-                    ))}
+                          {editingPayment === p.id && (
+                            <div className="flex gap-1 mt-1 bg-white border rounded-lg p-2">
+                              <input type="number" value={editPayAmount} onChange={(e) => setEditPayAmount(e.target.value)} className="w-24 bg-slate-50 border px-2 py-1.5 rounded text-xs font-bold outline-none" />
+                              <input value={editPayNote} onChange={(e) => setEditPayNote(e.target.value)} placeholder="Note" className="flex-1 bg-slate-50 border px-2 py-1.5 rounded text-xs outline-none" />
+                              <button onClick={() => void doSavePayEdit(p.id)} disabled={savingPayEdit} className="bg-blue-600 text-white px-3 py-1.5 rounded text-xs font-bold disabled:opacity-50">{savingPayEdit ? "..." : "Save"}</button>
+                              <button onClick={() => setEditingPayment(null)} className="bg-white border px-2 py-1.5 rounded text-xs">Cancel</button>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
                   </div>
                 )}
+                <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 mb-3">
+                  <p className="font-black text-sm">➕ Aur Liya — {d.person_name} se dobara liya hai?</p>
+                  <input value={moreReasonDetail[d.id] || ""} onChange={(e) => setMoreReasonDetail((m) => ({ ...m, [d.id]: e.target.value }))} placeholder="📝 Reason likho — Kya liya? e.g. 1 iPhone 13 liya" className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none mt-2" />
+                  <div className="flex gap-2 mt-2">
+                    <input type="number" placeholder="e.g. 20000" value={moreAmt[d.id] || ""} onChange={(e) => setMoreAmt((m) => ({ ...m, [d.id]: e.target.value }))} className="flex-1 bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" />
+                    <button onClick={() => void doAddMore(d)} disabled={addingMore === d.id} className="bg-amber-500 hover:bg-amber-600 text-white px-5 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50 whitespace-nowrap">{addingMore === d.id ? "Saving..." : "➕ Aur Liya"}</button>
+                  </div>
+                  <p className="text-[11px] text-slate-500 mt-1">Reason khud likho — auto nahi aayega. Yehi History + Excel me jayega.</p>
+                </div>
                 {d.status === "pending" && (
                   <div className="space-y-2">
                     <div className="flex gap-2">
@@ -285,21 +342,12 @@ export default function MyDebtsPage() {
                       <button onClick={() => doPay(d)} className="bg-red-600 hover:bg-red-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm">💸 Paisa De Diya</button>
                       <button onClick={() => void shareMyQarzWhatsApp(d)} disabled={!waNumber(d.phone)} className="bg-emerald-600 text-white px-4 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">💬 WhatsApp</button>
                     </div>
-                    <select
-                      value={payReason[d.id] || ""}
-                      onChange={(e) => setPayReason((m) => ({ ...m, [d.id]: e.target.value }))}
-                      className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm font-bold outline-none"
-                    >
+                    <select value={payReason[d.id] || ""} onChange={(e) => setPayReason((m) => ({ ...m, [d.id]: e.target.value }))} className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm font-bold outline-none">
                       <option value="">⚠️ Reason Select Karo — Ye paisa kis cheez ka hai?</option>
                       {WUSOOL_REASONS.filter((r) => r.value !== "cash_udhar").map((r) => <option key={r.value} value={r.value}>{r.label}</option>)}
                     </select>
                     {(payReason[d.id] === "other" || payReason[d.id] === "accessories") && (
-                      <input
-                        value={payDetail[d.id] || ""}
-                        onChange={(e) => setPayDetail((m) => ({ ...m, [d.id]: e.target.value }))}
-                        placeholder={payReason[d.id] === "accessories" ? "🎧 Kya tha? e.g. Charger, Cover" : "📝 Detail likho — e.g. Charger ka paisa"}
-                        className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none"
-                      />
+                      <input value={payDetail[d.id] || ""} onChange={(e) => setPayDetail((m) => ({ ...m, [d.id]: e.target.value }))} placeholder={payReason[d.id] === "accessories" ? "🎧 Kya tha? e.g. Charger, Cover" : "📝 Detail likho — e.g. Charger ka paisa"} className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" />
                     )}
                     <p className="text-[11px] text-slate-500">Qarz ki wajah: {d.reason} — Agar yehi paisa hai to Phone wala Reason select karo.</p>
                   </div>
@@ -308,72 +356,12 @@ export default function MyDebtsPage() {
             )}
           </div>
         ))}
-        {filtered.length === 0 && (
-          <div className="bg-white rounded-2xl border p-10 text-center">
-            <p className="text-4xl">💸</p>
-            <p className="font-bold mt-2">Koi Qarz nahi hai — Alhamdulillah!</p>
-            <p className="text-slate-500 text-sm">Kisi ko dena hai to upar wale button se add karo.</p>
-          </div>
-        )}
+        {filtered.length === 0 && (<div className="bg-white rounded-2xl border p-10 text-center"><p className="text-4xl">💸</p><p className="font-bold mt-2">Koi Qarz nahi hai — Alhamdulillah!</p><p className="text-slate-500 text-sm">Kisi ko dena hai to upar wale button se add karo.</p></div>)}
       </div>
-
-      {pendingSave && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
-            <p className="text-4xl text-center">💸</p>
-            <p className="font-black text-center mt-2 text-lg">{personName} ko Rs {totalAmount} dena hai?</p>
-            <p className="text-slate-500 text-sm text-center mt-1">Wajah: {reason}</p>
-            <div className="flex gap-2 mt-4">
-              <button onClick={() => setPendingSave(false)} disabled={saving} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
-              <button onClick={() => void doSave()} disabled={saving} className="flex-1 bg-slate-900 text-white py-3 rounded-xl font-bold disabled:opacity-50">{saving ? "⏳ Saving..." : "✅ Haan, Save Karo"}</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {pendingPay && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
-            <p className="text-4xl text-center">💸</p>
-            <p className="font-black text-center mt-2 text-lg">{pendingPay.d.person_name} ko Rs {pendingPay.amt} dena hai?</p>
-            <p className="text-slate-500 text-sm text-center mt-1">Reason: {pendingPay.note}<br />Baqi Rs {pendingPay.d.remaining - pendingPay.amt} reh jayega</p>
-            <div className="flex gap-2 mt-4">
-              <button onClick={() => setPendingPay(null)} disabled={paying} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
-              <button onClick={() => void doConfirmPay()} disabled={paying} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{paying ? "⏳ Saving..." : "✅ Haan, De Diya"}</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ✅ UPDATE — Qarz Delete Popup */}
-      {pendingDeleteDebt && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
-            <p className="text-4xl text-center">🗑️</p>
-            <p className="font-black text-center mt-2 text-lg">{pendingDeleteDebt.name} ka Qarz delete karna hai?</p>
-            <p className="text-slate-500 text-sm text-center mt-1">Rs {pendingDeleteDebt.amount} • Ye wapas nahi aayega</p>
-            <div className="flex gap-2 mt-4">
-              <button onClick={() => setPendingDeleteDebt(null)} disabled={deletingDebt} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
-              <button onClick={() => void doConfirmDeleteDebt()} disabled={deletingDebt} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{deletingDebt ? "⏳ Deleting..." : "🗑️ Haan, Delete Karo"}</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ✅ UPDATE — Payment Delete Popup */}
-      {pendingDeletePayment && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
-            <p className="text-4xl text-center">🗑️</p>
-            <p className="font-black text-center mt-2 text-lg">Ye Payment delete karni hai?</p>
-            <p className="text-slate-500 text-sm text-center mt-1">Rs {pendingDeletePayment.amount} • Baqi hisaab auto theek ho jayega</p>
-            <div className="flex gap-2 mt-4">
-              <button onClick={() => setPendingDeletePayment(null)} disabled={deletingPayment} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
-              <button onClick={() => void doConfirmDeletePayment()} disabled={deletingPayment} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{deletingPayment ? "⏳ Deleting..." : "🗑️ Haan, Delete Karo"}</button>
-            </div>
-          </div>
-        </div>
-      )}
+      {pendingSave && (<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"><div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4"><p className="text-4xl text-center">💸</p><p className="font-black text-center mt-2 text-lg">{personName} ko Rs {totalAmount} dena hai?</p><p className="text-slate-500 text-sm text-center mt-1">Wajah: {reason}</p><div className="flex gap-2 mt-4"><button onClick={() => setPendingSave(false)} disabled={saving} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button><button onClick={() => void doSave()} disabled={saving} className="flex-1 bg-slate-900 text-white py-3 rounded-xl font-bold disabled:opacity-50">{saving ? "⏳ Saving..." : "✅ Haan, Save Karo"}</button></div></div></div>)}
+      {pendingPay && (<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"><div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4"><p className="text-4xl text-center">💸</p><p className="font-black text-center mt-2 text-lg">{pendingPay.d.person_name} ko Rs {pendingPay.amt} dena hai?</p><p className="text-slate-500 text-sm text-center mt-1">Reason: {pendingPay.note}<br />Baqi Rs {pendingPay.d.remaining - pendingPay.amt} reh jayega</p><div className="flex gap-2 mt-4"><button onClick={() => setPendingPay(null)} disabled={paying} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button><button onClick={() => void doConfirmPay()} disabled={paying} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{paying ? "⏳ Saving..." : "✅ Haan, De Diya"}</button></div></div></div>)}
+      {pendingDeleteDebt && (<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"><div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4"><p className="text-4xl text-center">🗑️</p><p className="font-black text-center mt-2 text-lg">{pendingDeleteDebt.name} ka Qarz delete karna hai?</p><p className="text-slate-500 text-sm text-center mt-1">Rs {pendingDeleteDebt.amount} • Ye wapas nahi aayega</p><div className="flex gap-2 mt-4"><button onClick={() => setPendingDeleteDebt(null)} disabled={deletingDebt} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button><button onClick={() => void doConfirmDeleteDebt()} disabled={deletingDebt} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{deletingDebt ? "⏳ Deleting..." : "🗑️ Haan, Delete Karo"}</button></div></div></div>)}
+      {pendingDeletePayment && (<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"><div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4"><p className="text-4xl text-center">🗑️</p><p className="font-black text-center mt-2 text-lg">Ye Payment delete karni hai?</p><p className="text-slate-500 text-sm text-center mt-1">Rs {pendingDeletePayment.amount} • Baqi hisaab auto theek ho jayega</p><div className="flex gap-2 mt-4"><button onClick={() => setPendingDeletePayment(null)} disabled={deletingPayment} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button><button onClick={() => void doConfirmDeletePayment()} disabled={deletingPayment} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{deletingPayment ? "⏳ Deleting..." : "🗑️ Haan, Delete Karo"}</button></div></div></div>)}
     </div>
   );
 }

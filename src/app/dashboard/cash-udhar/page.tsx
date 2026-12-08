@@ -1,26 +1,19 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { getDb, addCashUdhar, addKhataPayment, deleteKhataEntry, updateKhataEntry, CASH_UDHAR_REASONS, SHOP, type Customer, type KhataEntry } from "@/lib/db";
+import { getDb, addCashUdhar, addMoreCashUdhar, addKhataPayment, deleteKhataEntry, updateKhataEntry, CASH_UDHAR_REASONS, SHOP, type Customer, type KhataEntry } from "@/lib/db";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { invoke } from "@tauri-apps/api/core";
 type Period = "today" | "week" | "month" | "year" | "all";
 
 function localDate(d = new Date()) {
   const p = (n: number) => String(n).padStart(2, "0");
   return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
 }
-
-// ✅ CHECKED + FIXED — Time 12-hour me: 09:13:47 PM (24-hour nahi: 21:13:47)
 function fmtDT(d: string): string {
   const dt = new Date(d);
   if (isNaN(dt.getTime())) return d;
-  return dt.toLocaleString("en-GB", {
-    day: "2-digit", month: "2-digit", year: "numeric",
-    hour: "2-digit", minute: "2-digit", second: "2-digit",
-    hour12: true,
-  });
+  return dt.toLocaleString("en-GB", { day: "2-digit", month: "2-digit", year: "numeric", hour: "2-digit", minute: "2-digit", second: "2-digit", hour12: true });
 }
-
-// ✅ WhatsApp Share — 03xx -> 92 3xx
 function waNumber(phone?: string): string {
   let p = (phone || "").replace(/\D/g, "");
   if (!p) return "";
@@ -28,42 +21,57 @@ function waNumber(phone?: string): string {
   if (p.length === 10) return "92" + p;
   return p;
 }
+// ✅ Excel helpers
+function excelPhone(p?: string) { return (p || "").replace(/\D/g, ""); }
+function excelDate(d?: string) { return (d || "").slice(0, 10); }
+
+// ✅ Asli Excel — width + wrap ke saath, kuch kate ga nahi
+async function downloadExcel(filename: string, rows: Record<string, string | number>[]) {
+  if (rows.length === 0) return alert("Export ke liye koi data nahi hai");
+  const headers = Object.keys(rows[0]);
+  const widths: Record<string, number> = {
+    "Naam": 150, "Phone": 140, "CNIC": 140, "Date": 115,
+    "Type": 130, "Reason / Wajah": 280, "Amount": 110,
+    "Total Dena Tha": 120, "De Diya": 110, "Baqi Dena Hai": 120,
+    "Total Diya": 110, "Total Wusool": 120, "Cash Baqi": 110, "Status": 90,
+  };
+  const esc = (v: string | number) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const cols = headers.map((h) => `<col width="${widths[h] || 120}">`).join("");
+  const head = headers.map((h) => `<th style="background:#0f172a;color:#fff;font-weight:bold;padding:6px;border:1px solid #999;text-align:left;">${esc(h)}</th>`).join("");
+  const body = rows.map((r) => `<tr>${headers.map((h) => {
+    const isText = h === "Phone" || h === "CNIC" || h === "Date";
+    return `<td style="padding:6px;border:1px solid #ccc;${isText ? "mso-number-format:\\@;" : ""}">${esc(r[h])}</td>`;
+  }).join("")}</tr>`).join("");
+  const html = `<html><head><meta charset="utf-8"></head><body><table><colgroup>${cols}</colgroup><tr>${head}</tr>${body}</table></body></html>`;
+  try {
+    const path = await invoke<string>("export_csv", {
+      filename: `${filename}-${new Date().toISOString().slice(0, 10)}.xls`,
+      content: html,
+    });
+    alert(`✅ Excel save ho gayi:\n${path}\nAb kholo — sab columns poore dikhenge`);
+  } catch (e) {
+    if (String(e) === "Cancelled") return;
+    alert("Fail: " + String(e));
+  }
+}
 
 async function shareCashUdharWhatsApp(c: CashCust) {
   const num = waNumber(c.phone);
   if (!num) return alert("Is bande ka Phone number nahi hai");
   const lastDiya = c.entries.find((k) => k.type === "udhar");
   const reasonText = lastDiya?.note ? `\nReason: ${lastDiya.note}` : "";
-  const msg =
-`Assalam-o-Alaikum ${c.name} — ${SHOP.name}
-💸 Cash Udhar Hisab:${reasonText}
-
-Total Diya: Rs ${c.given.toLocaleString()}
-Total Wusool: Rs ${c.wusool.toLocaleString()}
-*Cash Baqi: Rs ${c.baqi.toLocaleString()}*
-
-Shukriya — ${SHOP.owner} (${SHOP.phone})`;
-  try {
-    await openUrl(`https://wa.me/${num}?text=${encodeURIComponent(msg)}`);
-  } catch (e) {
-    alert("WhatsApp nahi khula: " + String(e));
-  }
+  const msg = `Assalam-o-Alaikum ${c.name} — ${SHOP.name}\n💸 Cash Udhar Hisab:${reasonText}\n\nTotal Diya: Rs ${c.given.toLocaleString()}\nTotal Wusool: Rs ${c.wusool.toLocaleString()}\n*Cash Baqi: Rs ${c.baqi.toLocaleString()}*\n\nShukriya — ${SHOP.owner} (${SHOP.phone})`;
+  try { await openUrl(`https://wa.me/${num}?text=${encodeURIComponent(msg)}`); }
+  catch (e) { alert("WhatsApp nahi khula: " + String(e)); }
 }
 
-type CashCust = Customer & {
-  given: number;
-  wusool: number;
-  baqi: number;
-  entries: KhataEntry[];
-};
+type CashCust = Customer & { given: number; wusool: number; baqi: number; entries: KhataEntry[] };
 
 export default function CashUdharPage() {
   const [list, setList] = useState<CashCust[]>([]);
-  // ✅ UPDATE 1 — Default Filter = Sab
   const [period, setPeriod] = useState<Period>("all");
   const [search, setSearch] = useState("");
   const [expanded, setExpanded] = useState<number | null>(null);
-
   const [showForm, setShowForm] = useState(false);
   const [name, setName] = useState("");
   const [phone, setPhone] = useState("");
@@ -75,48 +83,89 @@ export default function CashUdharPage() {
   const [note, setNote] = useState("");
   const [date, setDate] = useState("");
   const [saving, setSaving] = useState(false);
-
   const [cashReason, setCashReason] = useState("");
   const [cashReasonDetail, setCashReasonDetail] = useState("");
-
   const [pay, setPay] = useState<Record<number, string>>({});
   const [paying, setPaying] = useState<number | null>(null);
-
   const [payReason, setPayReason] = useState<Record<number, string>>({});
   const [payReasonDetail, setPayReasonDetail] = useState<Record<number, string>>({});
-
+  const [moreAmt, setMoreAmt] = useState<Record<number, string>>({});
+  const [moreReasonDetail, setMoreReasonDetail] = useState<Record<number, string>>({});
+  const [addingMore, setAddingMore] = useState<number | null>(null);
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editAmount, setEditAmount] = useState("");
   const [editNote, setEditNote] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
-
   const [pendingSave, setPendingSave] = useState(false);
   const [pendingWusool, setPendingWusool] = useState<{ c: CashCust; amt: number; reasonLabel: string } | null>(null);
   const [pendingDeleteWusool, setPendingDeleteWusool] = useState<{ id: number; amount: number } | null>(null);
   const [deletingWusool, setDeletingWusool] = useState(false);
+  const [exporting, setExporting] = useState(false);
 
   async function load() {
     const db = await getDb();
     const custs = await db.select<Customer[]>("SELECT * FROM customers ORDER BY id DESC");
     const khata = await db.select<KhataEntry[]>("SELECT * FROM khata WHERE reason='cash_udhar' ORDER BY id DESC");
     const byCust = new Map<number, KhataEntry[]>();
-    for (const k of khata) {
-      const arr = byCust.get(k.customer_id) ?? [];
-      arr.push(k);
-      byCust.set(k.customer_id, arr);
-    }
-    const full: CashCust[] = custs
-      .map((c) => {
-        const entries = byCust.get(c.id) ?? [];
-        const given = entries.filter((k) => k.type === "udhar").reduce((a, k) => a + k.amount, 0);
-        const wusool = entries.filter((k) => k.type === "paid" || k.type === "wusool").reduce((a, k) => a + k.amount, 0);
-        return { ...c, given, wusool, baqi: Math.max(0, given - wusool), entries };
-      })
-      .filter((c) => c.entries.length > 0);
+    for (const k of khata) { const arr = byCust.get(k.customer_id) ?? []; arr.push(k); byCust.set(k.customer_id, arr); }
+    const full: CashCust[] = custs.map((c) => {
+      const entries = byCust.get(c.id) ?? [];
+      const given = entries.filter((k) => k.type === "udhar").reduce((a, k) => a + k.amount, 0);
+      const wusool = entries.filter((k) => k.type === "paid" || k.type === "wusool").reduce((a, k) => a + k.amount, 0);
+      return { ...c, given, wusool, baqi: Math.max(0, given - wusool), entries };
+    }).filter((c) => c.entries.length > 0);
     setList(full);
   }
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); }, []);
+
+  const q = search.trim().toLowerCase();
+  const filtered = !q ? list : list.filter((c) => c.name.toLowerCase().includes(q) || (c.phone || "").includes(q) || (c.cnic || "").includes(q));
+
+  // ✅ FIXED — Excel — Phone / Date / Reason sahi
+  async function exportCashUdhar() {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const rows: Record<string, string | number>[] = [];
+      for (const c of filtered) {
+        for (const k of c.entries) {
+          const isAur = (k.note || "").includes("Aur Diya");
+          rows.push({
+            "Naam": c.name,
+            "Phone": excelPhone(c.phone),
+            "CNIC": excelPhone(c.cnic),
+            "Date": excelDate(k.created_at),
+            "Type": k.type === "udhar" ? (isAur ? "Aur Diya" : "Cash Diya") : "Cash Wusool",
+            "Reason / Wajah": k.note || "",
+            "Amount": k.amount,
+            "Total Diya": c.given,
+            "Total Wusool": c.wusool,
+            "Cash Baqi": c.baqi,
+          });
+        }
+      }
+      await downloadExcel("Cash-Udhar-Report", rows);
+    } finally { setExporting(false); }
+  }
+
+  // ✅ FIXED — Aur Diya — Reason Manual, user khud likhega
+  async function doAddMore(c: CashCust) {
+    if (addingMore !== null) return;
+    const amt = Number(moreAmt[c.id] || 0);
+    if (!amt || amt <= 0) return alert("Pehle raqam likho — e.g. 50000");
+    const reasonText = (moreReasonDetail[c.id] || "").trim();
+    if (!reasonText) return alert("⚠️ Reason likho — Kis kaam ke liye dobara diya? e.g. Bike lena hai");
+    setAddingMore(c.id);
+    try {
+      await addMoreCashUdhar(c.id, amt, `Aur Diya | Reason: ${reasonText}`);
+      setMoreAmt((m) => ({ ...m, [c.id]: "" }));
+      setMoreReasonDetail((m) => ({ ...m, [c.id]: "" }));
+      alert(`✅ ${c.name} ko aur Rs ${amt.toLocaleString()} de diya — Reason: ${reasonText} — Baqi ab Rs ${(c.baqi + amt).toLocaleString()}`);
+      void load();
+    } catch (e) { alert("Fail: " + String(e)); }
+    finally { setAddingMore(null); }
+  }
 
   function save() {
     if (saving) return;
@@ -149,14 +198,7 @@ export default function CashUdharPage() {
     const reason = payReason[c.id] || "";
     if (!reason) return alert("⚠️ Wusool Reason select karo — Kis tarah paisa diya?");
     if (reason === "other" && !(payReasonDetail[c.id] || "").trim()) return alert("Other me detail likho — Kis tarah diya?");
-    const reasonLabel =
-      reason === "cash" ? "Cash — Hath me diya" :
-      reason === "jazzcash" ? "JazzCash se bheja" :
-      reason === "easypaisa" ? "Easypaisa se bheja" :
-      reason === "bank" ? "Bank Transfer" :
-      reason === "phone_becha" ? "Phone bech ke diya" :
-      reason === "salary" ? "Salary / Kaam se diya" :
-      (payReasonDetail[c.id] || "").trim();
+    const reasonLabel = reason === "cash" ? "Cash — Hath me diya" : reason === "jazzcash" ? "JazzCash se bheja" : reason === "easypaisa" ? "Easypaisa se bheja" : reason === "bank" ? "Bank Transfer" : reason === "phone_becha" ? "Phone bech ke diya" : reason === "salary" ? "Salary / Kaam se diya" : (payReasonDetail[c.id] || "").trim();
     setPendingWusool({ c, amt, reasonLabel });
   }
   async function doConfirmWusool() {
@@ -166,20 +208,15 @@ export default function CashUdharPage() {
     try {
       await addKhataPayment(c.id, amt, "cash_udhar", `Cash Udhar Wusool - ${reasonLabel}`);
       setPendingWusool(null);
-      setPay((m) => ({ ...m, [c.id]: "" }));
-      setPayReason((m) => ({ ...m, [c.id]: "" }));
-      setPayReasonDetail((m) => ({ ...m, [c.id]: "" }));
+      setPay((m) => ({ ...m, [c.id]: "" })); setPayReason((m) => ({ ...m, [c.id]: "" })); setPayReasonDetail((m) => ({ ...m, [c.id]: "" }));
       alert(`✅ Rs ${amt} Cash Wusool ho gaya — Baqi Rs ${c.baqi - amt}`);
       void load();
     } catch (e) { alert("Wusool fail: " + String(e)); }
     finally { setPaying(null); }
   }
 
-  // ✅ UPDATE 2 — Delete Guard: Diya delete nahi hoga agar us pe Wusool ho chuka hai
   function doDeleteWusool(id: number, amount: number, type?: string, totalWusool?: number) {
-    if (type === "udhar" && (totalWusool || 0) > 0) {
-      return alert("⛔ Pehle is bande ki Wusool entries delete karo, phir Diya delete hoga — warna hisaab kharab ho jayega");
-    }
+    if (type === "udhar" && (totalWusool || 0) > 0) return alert("⛔ Pehle is bande ki Wusool entries delete karo, phir Diya delete hoga — warna hisaab kharab ho jayega");
     setPendingDeleteWusool({ id, amount });
   }
   async function doConfirmDeleteWusool() {
@@ -200,17 +237,9 @@ export default function CashUdharPage() {
   }
 
   const { today, weekAgo, monthPrefix, yearPrefix } = useMemo(() => {
-    const t = localDate();
-    const w = new Date();
-    w.setDate(w.getDate() - 6);
-    return {
-      today: t,
-      weekAgo: localDate(w),
-      monthPrefix: t.slice(0, 7),
-      yearPrefix: t.slice(0, 4),
-    };
+    const t = localDate(); const w = new Date(); w.setDate(w.getDate() - 6);
+    return { today: t, weekAgo: localDate(w), monthPrefix: t.slice(0, 7), yearPrefix: t.slice(0, 4) };
   }, []);
-
   const inPeriod = (created: string) => {
     const d = (created || "").slice(0, 10);
     if (period === "today") return d === today;
@@ -219,29 +248,24 @@ export default function CashUdharPage() {
     if (period === "year") return d.startsWith(yearPrefix);
     return true;
   };
-
-  const q = search.trim().toLowerCase();
-  const filtered = !q ? list : list.filter((c) => c.name.toLowerCase().includes(q) || (c.phone || "").includes(q) || (c.cnic || "").includes(q));
-
   const allEntries = list.flatMap((c) => c.entries);
   const periodGiven = allEntries.filter((k) => k.type === "udhar" && inPeriod(k.created_at)).reduce((a, k) => a + k.amount, 0);
   const periodWusool = allEntries.filter((k) => (k.type === "paid" || k.type === "wusool") && inPeriod(k.created_at)).reduce((a, k) => a + k.amount, 0);
   const totalBaqi = list.reduce((a, c) => a + c.baqi, 0);
-
   const pill = (active: boolean) => `px-4 py-2 rounded-full text-sm font-bold ${active ? "bg-slate-900 text-white" : "bg-slate-100"}`;
   const input = "w-full bg-white border px-3 py-2.5 rounded-xl outline-none text-sm";
 
   return (
     <div className="p-6 max-w-4xl mx-auto w-full">
-      <h1 className="text-2xl font-black">💸 Naya Udhar - Cash Diya</h1>
-      <p className="text-xs text-slate-500 mt-1">Sirf Cash Udhar — Khata / Qist / Sale se bilkul alag</p>
-
+      <div className="flex justify-between items-start gap-2">
+        <div><h1 className="text-2xl font-black">💸 Naya Udhar - Cash Diya</h1><p className="text-xs text-slate-500 mt-1">Sirf Cash Udhar — Khata / Qist / Sale se bilkul alag</p></div>
+        <button onClick={() => void exportCashUdhar()} disabled={exporting} className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 rounded-xl font-bold text-sm shrink-0 disabled:opacity-50">{exporting ? "⏳ Saving..." : "📥 Excel Download"}</button>
+      </div>
       <div className="grid grid-cols-3 gap-2 mt-4">
         <div className="bg-white border rounded-2xl p-4"><p className="text-xs text-slate-500">Is Period Me Diya</p><p className="font-black text-red-600">Rs {periodGiven.toLocaleString()}</p></div>
         <div className="bg-white border rounded-2xl p-4"><p className="text-xs text-slate-500">Is Period Me Wusool</p><p className="font-black text-emerald-600">Rs {periodWusool.toLocaleString()}</p></div>
         <div className="bg-white border rounded-2xl p-4"><p className="text-xs text-slate-500">Total Cash Baqi</p><p className="font-black text-blue-600">Rs {totalBaqi.toLocaleString()}</p></div>
       </div>
-
       <div className="flex gap-2 flex-wrap mt-4">
         <button onClick={() => setPeriod("today")} className={pill(period === "today")}>📅 Aaj</button>
         <button onClick={() => setPeriod("week")} className={pill(period === "week")}>📅 Is Haftay</button>
@@ -249,9 +273,7 @@ export default function CashUdharPage() {
         <button onClick={() => setPeriod("year")} className={pill(period === "year")}>📅 Is Saal</button>
         <button onClick={() => setPeriod("all")} className={pill(period === "all")}>📒 Sab</button>
       </div>
-
       <button onClick={() => setShowForm(!showForm)} className="w-full bg-emerald-600 hover:bg-emerald-700 text-white py-3 rounded-xl font-black mt-3 text-sm">{showForm ? "✕ Band Karo" : "➕ Naya Cash Udhar Do (10k / 100k)"}</button>
-
       {showForm && (
         <div className="bg-emerald-50 border border-emerald-200 p-3 rounded-xl mt-2 space-y-2">
           <input value={name} onChange={(e) => setName(e.target.value)} placeholder="👤 Naam — e.g. Ali Shewa" className={input} />
@@ -263,23 +285,17 @@ export default function CashUdharPage() {
           <label className="block text-xs font-bold text-slate-600">📅 Cash kab diya? — Date select karo</label>
           <input type="date" value={date} onChange={(e) => setDate(e.target.value)} className={input} />
           <input type="number" value={amount} onChange={(e) => setAmount(e.target.value)} placeholder="💰 Kitna Cash diya? e.g. 10000" className={input} />
-
           <label className="block text-xs font-bold text-slate-600">⚠️ Kis kaam ke liye Cash liya? — Reason zaroori hai</label>
           <select value={cashReason} onChange={(e) => setCashReason(e.target.value)} className={input}>
             <option value="">⚠️ Reason Select Karo — Kis kaam ke liye?</option>
             {CASH_UDHAR_REASONS.map((r) => (<option key={r.value} value={r.value}>{r.label}</option>))}
           </select>
-          {cashReason === "other" && (
-            <input value={cashReasonDetail} onChange={(e) => setCashReasonDetail(e.target.value)} placeholder="📝 Kis kaam ke liye? e.g. Bike lena hai" className={input} />
-          )}
-
+          {cashReason === "other" && (<input value={cashReasonDetail} onChange={(e) => setCashReasonDetail(e.target.value)} placeholder="📝 Kis kaam ke liye? e.g. Bike lena hai" className={input} />)}
           <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="📝 Note — e.g. Cash diya, kal wapis karega" className={input} />
           <button onClick={() => save()} disabled={saving} className="w-full bg-slate-900 text-white py-3 rounded-lg font-black text-sm disabled:opacity-50">{saving ? "⏳ Saving..." : "✅ Save Cash Udhar"}</button>
         </div>
       )}
-
       <input value={search} onChange={(e) => setSearch(e.target.value)} placeholder="🔍 Search naam / phone / CNIC..." className="w-full bg-white border px-4 py-3 rounded-xl mt-3 outline-none text-sm" />
-
       <div className="space-y-3 mt-3">
         {filtered.map((c) => {
           const periodEntries = c.entries.filter((k) => inPeriod(k.created_at));
@@ -304,19 +320,25 @@ export default function CashUdharPage() {
                         <div className={`flex justify-between text-sm rounded-lg px-3 py-2 ${k.type === "udhar" ? "bg-red-50" : "bg-emerald-50"}`}>
                           <span className={`font-bold ${k.type === "udhar" ? "text-red-700" : "text-emerald-700"}`}>{k.type === "udhar" ? "💸 Cash Diya" : "💰 Cash Wusool"} — Rs {k.amount.toLocaleString()}{k.note ? <span className="block text-[11px] font-bold text-slate-600">📝 {k.note}</span> : null}</span>
                           <span className="text-xs text-slate-500 shrink-0 ml-2 text-right">{fmtDT(k.created_at)}
-                            {/* ✅ UPDATE 3 — Diya + Wusool dono pe Edit + Delete */}
                             <span className="flex gap-1 mt-1 justify-end">
                               <button onClick={() => { setEditingId(k.id); setEditAmount(String(k.amount)); setEditNote(k.note || ""); }} className="bg-white border px-2 py-0.5 rounded text-[10px] font-bold">✏️</button>
                               <button onClick={() => doDeleteWusool(k.id, k.amount, k.type, c.wusool)} className="bg-white border border-red-200 text-red-600 px-2 py-0.5 rounded text-[10px] font-bold">🗑️</button>
                             </span>
                           </span>
                         </div>
-                        {editingId === k.id && (
-                          <div className="flex gap-1 mt-1 bg-white border rounded-lg p-2"><input type="number" value={editAmount} onChange={(e) => setEditAmount(e.target.value)} className="w-24 bg-slate-50 border px-2 py-1.5 rounded text-xs font-bold outline-none" /><input value={editNote} onChange={(e) => setEditNote(e.target.value)} placeholder="Note" className="flex-1 bg-slate-50 border px-2 py-1.5 rounded text-xs outline-none" /><button onClick={() => void doSaveEdit(k.id)} disabled={savingEdit} className="bg-blue-600 text-white px-3 py-1.5 rounded text-xs font-bold disabled:opacity-50">{savingEdit ? "..." : "Save"}</button><button onClick={() => setEditingId(null)} className="bg-white border px-2 py-1.5 rounded text-xs">Cancel</button></div>
-                        )}
+                        {editingId === k.id && (<div className="flex gap-1 mt-1 bg-white border rounded-lg p-2"><input type="number" value={editAmount} onChange={(e) => setEditAmount(e.target.value)} className="w-24 bg-slate-50 border px-2 py-1.5 rounded text-xs font-bold outline-none" /><input value={editNote} onChange={(e) => setEditNote(e.target.value)} placeholder="Note" className="flex-1 bg-slate-50 border px-2 py-1.5 rounded text-xs outline-none" /><button onClick={() => void doSaveEdit(k.id)} disabled={savingEdit} className="bg-blue-600 text-white px-3 py-1.5 rounded text-xs font-bold disabled:opacity-50">{savingEdit ? "..." : "Save"}</button><button onClick={() => setEditingId(null)} className="bg-white border px-2 py-1.5 rounded text-xs">Cancel</button></div>)}
                       </div>
                     ))}
                     {periodEntries.length === 0 && <p className="text-slate-400 text-sm">Is period me koi Cash entry nahi — upar Sab dabao to poori history dikhegi</p>}
+                  </div>
+                  <div className="bg-amber-50 border border-amber-200 rounded-xl p-3 mt-4">
+                    <p className="font-black text-sm">➕ Aur Cash Diya — {c.name} ko dobara dena hai?</p>
+                    <input value={moreReasonDetail[c.id] || ""} onChange={(e) => setMoreReasonDetail((m) => ({ ...m, [c.id]: e.target.value }))} placeholder="📝 Reason likho — Kis kaam ke liye dobara diya? e.g. Bike lena hai" className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none mt-2" />
+                    <div className="flex gap-2 mt-2">
+                      <input type="number" placeholder="e.g. 50000" value={moreAmt[c.id] || ""} onChange={(e) => setMoreAmt((m) => ({ ...m, [c.id]: e.target.value }))} className="flex-1 bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" />
+                      <button onClick={() => void doAddMore(c)} disabled={addingMore === c.id} className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50 whitespace-nowrap">{addingMore === c.id ? "Saving..." : "➕ Aur Diya"}</button>
+                    </div>
+                    <p className="text-[11px] text-slate-500 mt-1">Reason khud likho — auto nahi aayega. Yehi History + Excel me jayega.</p>
                   </div>
                   {c.baqi > 0 && (
                     <div className="space-y-2 mt-4">
@@ -330,13 +352,11 @@ export default function CashUdharPage() {
                         <option value="salary">💼 Salary / Kaam se diya</option>
                         <option value="other">📝 Other</option>
                       </select>
-                      {payReason[c.id] === "other" && (
-                        <input value={payReasonDetail[c.id] || ""} onChange={(e) => setPayReasonDetail((m) => ({ ...m, [c.id]: e.target.value }))} placeholder="📝 Kis tarah diya? e.g. Dost se le ke diya" className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" />
-                      )}
+                      {payReason[c.id] === "other" && (<input value={payReasonDetail[c.id] || ""} onChange={(e) => setPayReasonDetail((m) => ({ ...m, [c.id]: e.target.value }))} placeholder="📝 Kis tarah diya? e.g. Dost se le ke diya" className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" />)}
                       <div className="flex gap-2">
                         <input className="flex-1 bg-slate-50 border px-3 py-2.5 rounded-xl text-sm outline-none" placeholder={`Cash Wusool — Baqi Rs ${c.baqi}`} type="number" value={pay[c.id] || ""} onChange={(e) => setPay((m) => ({ ...m, [c.id]: e.target.value }))} />
                         <button onClick={() => doWusool(c)} disabled={paying === c.id} className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">{paying === c.id ? "Saving..." : "💰 Wusool"}</button>
-                         <button onClick={() => void shareCashUdharWhatsApp(c)} disabled={!waNumber(c.phone)} className="bg-emerald-600 text-white px-4 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">💬 WhatsApp</button>
+                        <button onClick={() => void shareCashUdharWhatsApp(c)} disabled={!waNumber(c.phone)} className="bg-emerald-600 text-white px-4 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">💬 WhatsApp</button>
                       </div>
                     </div>
                   )}
@@ -346,53 +366,11 @@ export default function CashUdharPage() {
             </div>
           );
         })}
-        {filtered.length === 0 && (
-          <div className="bg-white rounded-2xl border p-10 text-center"><p className="text-4xl">💸</p><p className="font-bold mt-2">Koi Cash Udhar nahi mila</p><p className="text-slate-500 text-sm">Upar wale button se naya Cash Udhar do.</p></div>
-        )}
+        {filtered.length === 0 && (<div className="bg-white rounded-2xl border p-10 text-center"><p className="text-4xl">💸</p><p className="font-bold mt-2">Koi Cash Udhar nahi mila</p><p className="text-slate-500 text-sm">Upar wale button se naya Cash Udhar do.</p></div>)}
       </div>
-
-      {pendingSave && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
-            <p className="text-4xl text-center">💸</p>
-            <p className="font-black text-center mt-2 text-lg">{name} ko Rs {amount} cash udhar dena hai?</p>
-            <p className="text-slate-500 text-sm text-center mt-1">{phone ? `Phone: ${phone}` : ""} {note ? `• ${note}` : ""}</p>
-            <div className="flex gap-2 mt-4">
-              <button onClick={() => setPendingSave(false)} disabled={saving} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
-              <button onClick={() => void doSave()} disabled={saving} className="flex-1 bg-emerald-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{saving ? "⏳ Saving..." : "✅ Haan, De Do"}</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {pendingWusool && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
-            <p className="text-4xl text-center">💰</p>
-            <p className="font-black text-center mt-2 text-lg">{pendingWusool.c.name} se Rs {pendingWusool.amt} Cash Wusool karna hai?</p>
-            <p className="text-slate-500 text-sm text-center mt-1">Reason: {pendingWusool.reasonLabel}<br />Cash Baqi Rs {pendingWusool.c.baqi - pendingWusool.amt} reh jayega</p>
-            <div className="flex gap-2 mt-4">
-              <button onClick={() => setPendingWusool(null)} disabled={paying !== null} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
-              <button onClick={() => void doConfirmWusool()} disabled={paying !== null} className="flex-1 bg-emerald-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{paying !== null ? "⏳ Saving..." : "✅ Haan, Wusool Karo"}</button>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* ✅ UPDATE 4 — Delete Popup text general — Diya + Wusool dono ke liye */}
-      {pendingDeleteWusool && (
-        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
-          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
-            <p className="text-4xl text-center">⚠️</p>
-            <p className="font-black text-center mt-2 text-lg">Ye Cash entry delete karni hai?</p>
-            <p className="text-slate-500 text-sm text-center mt-1">Rs {pendingDeleteWusool.amount} • Baqi hisaab auto theek ho jayega</p>
-            <div className="flex gap-2 mt-4">
-              <button onClick={() => setPendingDeleteWusool(null)} disabled={deletingWusool} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
-              <button onClick={() => void doConfirmDeleteWusool()} disabled={deletingWusool} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{deletingWusool ? "⏳ Deleting..." : "🗑️ Haan, Delete Karo"}</button>
-            </div>
-          </div>
-        </div>
-      )}
+      {pendingSave && (<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"><div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4"><p className="text-4xl text-center">💸</p><p className="font-black text-center mt-2 text-lg">{name} ko Rs {amount} cash udhar dena hai?</p><p className="text-slate-500 text-sm text-center mt-1">{phone ? `Phone: ${phone}` : ""} {note ? `• ${note}` : ""}</p><div className="flex gap-2 mt-4"><button onClick={() => setPendingSave(false)} disabled={saving} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button><button onClick={() => void doSave()} disabled={saving} className="flex-1 bg-emerald-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{saving ? "⏳ Saving..." : "✅ Haan, De Do"}</button></div></div></div>)}
+      {pendingWusool && (<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"><div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4"><p className="text-4xl text-center">💰</p><p className="font-black text-center mt-2 text-lg">{pendingWusool.c.name} se Rs {pendingWusool.amt} Cash Wusool karna hai?</p><p className="text-slate-500 text-sm text-center mt-1">Reason: {pendingWusool.reasonLabel}<br />Cash Baqi Rs {pendingWusool.c.baqi - pendingWusool.amt} reh jayega</p><div className="flex gap-2 mt-4"><button onClick={() => setPendingWusool(null)} disabled={paying !== null} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button><button onClick={() => void doConfirmWusool()} disabled={paying !== null} className="flex-1 bg-emerald-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{paying !== null ? "⏳ Saving..." : "✅ Haan, Wusool Karo"}</button></div></div></div>)}
+      {pendingDeleteWusool && (<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"><div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4"><p className="text-4xl text-center">⚠️</p><p className="font-black text-center mt-2 text-lg">Ye Cash entry delete karni hai?</p><p className="text-slate-500 text-sm text-center mt-1">Rs {pendingDeleteWusool.amount} • Baqi hisaab auto theek ho jayega</p><div className="flex gap-2 mt-4"><button onClick={() => setPendingDeleteWusool(null)} disabled={deletingWusool} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button><button onClick={() => void doConfirmDeleteWusool()} disabled={deletingWusool} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{deletingWusool ? "⏳ Deleting..." : "🗑️ Haan, Delete Karo"}</button></div></div></div>)}
     </div>
   );
 }
