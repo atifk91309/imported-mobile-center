@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { getDb, checkpointDb, restoreBackup, getBackupData, getMobileDashboard, getPhoneVsAccessoriesSale, type Product, type Customer, type Sale } from "@/lib/db";
+import { getDb, checkpointDb, restoreBackup, getBackupData, getMobileDashboard, getPhoneVsAccessoriesSale, type BackupData, type Product, type Customer, type Sale } from "@/lib/db";
 import { invoke } from "@tauri-apps/api/core";
 import Link from "next/link";
 
@@ -30,8 +30,9 @@ export default function Dashboard() {
   const [backupMsg, setBackupMsg] = useState("");
   const [lastBackup, setLastBackup] = useState("");
   const [backupBusy, setBackupBusy] = useState(false);
-
-  // ✅ UPDATE — Phone vs Accessories Sale
+  // ✅ FIX — Tauri me confirm() nahi chalta, is liye Restore ka apna popup
+  const [pendingRestore, setPendingRestore] = useState<{ data: BackupData; fileName: string } | null>(null);
+  const [restoring, setRestoring] = useState(false);
   const [salePeriod, setSalePeriod] = useState<SalePeriod>("today");
   const [phoneSale, setPhoneSale] = useState({ sale: 0, profit: 0, bills: 0, qty: 0 });
   const [accSale, setAccSale] = useState({ sale: 0, profit: 0, bills: 0, qty: 0 });
@@ -198,17 +199,28 @@ export default function Dashboard() {
     } catch (err) { alert("Backup failed: " + String(err)); }
   }
 
+  // ✅ FIX — confirm() hata diya, pehle file parse karo, phir popup kholo
   async function handleBackupRestore(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
+    e.target.value = "";
     if (!file) return;
-    if (!confirm("⚠️ RESTORE: Backup ka data merge hoga. Jo pehle se hai wo dobara nahi aayega, Udhar overwrite nahi hoga. Continue?")) { e.target.value = ""; return; }
     try {
-      const data = JSON.parse(await file.text());
-      const res = await restoreBackup(data);
+      const data = JSON.parse(await file.text()) as BackupData;
+      setPendingRestore({ data, fileName: file.name });
+    } catch (err) { alert("Restore failed: File sahi JSON nahi hai — " + String(err)); }
+  }
+
+  // ✅ FIX — Asli Restore, popup ke YES se chalega
+  async function doConfirmRestore() {
+    if (!pendingRestore || restoring) return;
+    setRestoring(true);
+    try {
+      const res = await restoreBackup(pendingRestore.data);
+      setPendingRestore(null);
       alert(`✅ Restore ho gaya!\nProducts checked: ${res.pCount}\nSales nayi aayi: ${res.sCount} (baaki pehle se thi)\nKhata nayi aayi: ${res.kCount}, Duplicate skip ki: ${res.skippedKhata}\n\nUdhar Khata se dobara calculate kar diya hai.`);
       window.location.reload();
     } catch (err) { alert("Restore failed: " + String(err)); }
-    e.target.value = "";
+    finally { setRestoring(false); }
   }
 
   useEffect(() => {
@@ -222,7 +234,6 @@ export default function Dashboard() {
     void loadTop(topPeriod);
   }, [topPeriod]);
 
-  // ✅ UPDATE — Phone vs Accessories Sale load, period badalte hi
   useEffect(() => { 
     void getPhoneVsAccessoriesSale(salePeriod).then((r) => {
       setPhoneSale(r.phone);
@@ -293,7 +304,6 @@ export default function Dashboard() {
         </Link>
       </div>
 
-      {/* ✅ UPDATE — Phone vs Accessories Selling Cards */}
       <div className="flex justify-between items-center mt-6 mb-2 flex-wrap gap-2">
         <h2 className="font-black text-lg">📊 Phone vs Accessories Sale</h2>
         <div className="flex gap-1 bg-slate-100 p-1 rounded-full">
@@ -424,6 +434,20 @@ export default function Dashboard() {
           </div>
         </div>
       </div>
+
+      {pendingRestore && (
+        <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
+          <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
+            <p className="text-4xl text-center">♻️</p>
+            <p className="font-black text-center mt-2 text-lg">Restore karna hai?</p>
+            <p className="text-slate-500 text-sm text-center mt-1">File: {pendingRestore.fileName}<br />Backup ka data merge hoga. Jo pehle se hai wo dobara nahi aayega, Udhar overwrite nahi hoga.<br />Pehle apna aaj ka Backup le lo — phir Restore karo.</p>
+            <div className="flex gap-2 mt-4">
+              <button onClick={() => setPendingRestore(null)} disabled={restoring} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
+              <button onClick={() => void doConfirmRestore()} disabled={restoring} className="flex-1 bg-yellow-400 text-black py-3 rounded-xl font-bold disabled:opacity-50">{restoring ? "⏳ Restoring..." : "✅ Haan, Restore Karo"}</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

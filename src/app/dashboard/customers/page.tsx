@@ -2,7 +2,7 @@
 import { useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
-import { getDb, addKhataPayment, deleteCustomerKhata, addOldUdhar, deleteKhataEntry, updateKhataEntry, SHOP, WUSOOL_REASONS, wusoolReasonLabel, type Customer, type KhataEntry } from "@/lib/db";
+import { getDb, addKhataPayment, deleteCustomerKhata, addNewUdharKhata, updateCustomer, deleteKhataEntry, updateKhataEntry, SHOP, WUSOOL_REASONS, wusoolReasonLabel, type Customer, type KhataEntry } from "@/lib/db";
 
 type SaleRow = { id: number; total: number; customer_id: number | null; type: string; created_at: string };
 type ItemRow = { sale_id: number; product_name: string; qty: number; price: number; unit_label?: string; unit_factor?: number; imei?: string; imei2?: string };
@@ -39,9 +39,10 @@ function waNumber(phone?: string): string {
   if (p.length === 10) return "92" + p;
   return p;
 }
-// ✅ Excel helpers — same jaisa Cash / Qarz page me hai
+// ✅ Excel helpers
 function excelPhone(p?: string) { return (p || "").replace(/\D/g, ""); }
 function excelDate(d?: string) { return (d || "").slice(0, 10); }
+function cleanReason(s: string) { return (s || "").replace(/[^\x00-\x7F]/g, "").replace(/\s+/g, " ").trim(); }
 async function downloadExcel(filename: string, rows: Record<string, string | number>[]) {
   if (rows.length === 0) return alert("Export ke liye koi data nahi hai");
   const headers = Object.keys(rows[0]);
@@ -71,7 +72,7 @@ async function shareKhataWhatsApp(c: CustomerFull) {
   const num = waNumber(c.phone);
   if (!num) return alert("Is customer ka Phone number nahi hai");
   const items = c.sales.flatMap((s) => s.items).map((it) => `• ${it.product_name} x${it.qty} — Rs ${(it.price * it.qty).toLocaleString()}`).join("\n");
-  const msg = `Assalam-o-Alaikum ${c.name} — ${SHOP.name}\n📒 Aapka Khata:\n\n${items || "Purana Udhar — Diary se"}\n\nTotal Bill: Rs ${c.totalBill.toLocaleString()}\nTotal Wusool: Rs ${c.totalPaid.toLocaleString()}\n*Baqi Udhar: Rs ${c.total_udhar.toLocaleString()}*\n\nShukriya — ${SHOP.owner} (${SHOP.phone})`;
+  const msg = `Assalam-o-Alaikum ${c.name} — ${SHOP.name}\n📒 Aapka Khata:\n\n${items || "Udhar Khata"}\n\nTotal Bill: Rs ${c.totalBill.toLocaleString()}\nTotal Wusool: Rs ${c.totalPaid.toLocaleString()}\n*Baqi Udhar: Rs ${c.total_udhar.toLocaleString()}*\n\nShukriya — ${SHOP.owner} (${SHOP.phone})`;
   try { await openUrl(`https://wa.me/${num}?text=${encodeURIComponent(msg)}`); }
   catch (e) { alert("WhatsApp nahi khula: " + String(e)); }
 }
@@ -86,22 +87,35 @@ export default function CustomersPage() {
   const [printing, setPrinting] = useState(false);
   const [paying, setPaying] = useState<number | null>(null);
   const [exporting, setExporting] = useState(false);
-  const [showOld, setShowOld] = useState(false);
-  const [oldName, setOldName] = useState("");
-  const [oldPhone, setOldPhone] = useState("");
-  const [oldCnic, setOldCnic] = useState("");
-  const [oldAddress, setOldAddress] = useState("");
-  const [oldGuarantor, setOldGuarantor] = useState("");
-  const [oldGuarantorPhone, setOldGuarantorPhone] = useState("");
-  const [oldAmount, setOldAmount] = useState("");
-  const [oldNote, setOldNote] = useState("");
-  const [oldDate, setOldDate] = useState("");
-  const [savingOld, setSavingOld] = useState(false);
+
+  // ✅ NAYA — Naya Udhar Khata form
+  const [showNew, setShowNew] = useState(false);
+  const [newName, setNewName] = useState("");
+  const [newPhone, setNewPhone] = useState("");
+  const [newCnic, setNewCnic] = useState("");
+  const [newAddress, setNewAddress] = useState("");
+  const [newGuarantor, setNewGuarantor] = useState("");
+  const [newGuarantorPhone, setNewGuarantorPhone] = useState("");
+  const [newAmount, setNewAmount] = useState("");
+  const [newNote, setNewNote] = useState("");
+  const [newDate, setNewDate] = useState("");
+  const [savingNew, setSavingNew] = useState(false);
+  const [pendingNew, setPendingNew] = useState(false);
+
+  // ✅ NAYA — Customer Edit — Naam / Phone / CNIC / Address
+  const [editingCust, setEditingCust] = useState<number | null>(null);
+  const [editCustName, setEditCustName] = useState("");
+  const [editCustPhone, setEditCustPhone] = useState("");
+  const [editCustCnic, setEditCustCnic] = useState("");
+  const [editCustAddress, setEditCustAddress] = useState("");
+  const [editCustGuarantor, setEditCustGuarantor] = useState("");
+  const [editCustGuarantorPhone, setEditCustGuarantorPhone] = useState("");
+  const [savingCustEdit, setSavingCustEdit] = useState(false);
+
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editAmount, setEditAmount] = useState("");
   const [editNote, setEditNote] = useState("");
   const [savingEdit, setSavingEdit] = useState(false);
-  const [pendingOld, setPendingOld] = useState(false);
   const [pendingDeleteEntry, setPendingDeleteEntry] = useState<{ id: number; amount: number; note?: string } | null>(null);
   const [deletingEntry, setDeletingEntry] = useState(false);
   const [pendingPayment, setPendingPayment] = useState<{ id: number; amount: number; current: number; reason: string; detail: string; label: string } | null>(null);
@@ -154,27 +168,22 @@ export default function CustomersPage() {
   const q = search.trim().toLowerCase();
   const filtered = !q ? list : list.filter((c) => c.name.toLowerCase().includes(q) || (c.phone || "").includes(q) || (c.cnic || "").includes(q) || String(c.id).includes(q) || c.sales.some((s) => s.items.some((it) => (it.imei || "").toLowerCase().includes(q) || (it.imei2 || "").toLowerCase().includes(q) || it.product_name.toLowerCase().includes(q))));
 
-  // ✅ NAYA — Khata Excel — filtered list hi jayegi
   async function exportKhata() {
     if (exporting) return;
     setExporting(true);
     try {
       const rows: Record<string, string | number>[] = [];
       for (const c of filtered) {
-        // ✅ Har Udhar entry
         for (const u of c.udharEntries) {
-          rows.push({ "Naam": c.name, "Phone": excelPhone(c.phone), "CNIC": excelPhone(c.cnic), "Date": excelDate(u.created_at), "Type": "Udhar", "Reason / Wajah": `${wusoolReasonLabel(u.reason)}${u.note ? ` - ${u.note}` : ""}`, "Amount": u.amount, "Total Bill": c.totalBill, "Total Wusool": c.totalPaid, "Baqi": c.total_udhar, "Status": c.total_udhar <= 0 ? "clear" : "pending" });
+          rows.push({ "Naam": c.name, "Phone": excelPhone(c.phone), "CNIC": excelPhone(c.cnic), "Date": excelDate(u.created_at), "Type": "Udhar", "Reason / Wajah": cleanReason(`${wusoolReasonLabel(u.reason)}${u.note ? ` - ${u.note}` : ""}`), "Amount": u.amount, "Total Bill": c.totalBill, "Total Wusool": c.totalPaid, "Baqi": c.total_udhar, "Status": c.total_udhar <= 0 ? "clear" : "pending" });
         }
-        // ✅ Har Wusool entry
         for (const w of c.wusool) {
           const noteText = (w.note || "").replace("Payment Received - ", "").replace("Payment Received", "").trim();
-          rows.push({ "Naam": c.name, "Phone": excelPhone(c.phone), "CNIC": excelPhone(c.cnic), "Date": excelDate(w.created_at), "Type": "Wusool", "Reason / Wajah": `${wusoolReasonLabel(w.reason)}${noteText ? ` - ${noteText}` : ""}`, "Amount": w.amount, "Total Bill": c.totalBill, "Total Wusool": c.totalPaid, "Baqi": c.total_udhar, "Status": c.total_udhar <= 0 ? "clear" : "pending" });
+          rows.push({ "Naam": c.name, "Phone": excelPhone(c.phone), "CNIC": excelPhone(c.cnic), "Date": excelDate(w.created_at), "Type": "Wusool", "Reason / Wajah": cleanReason(`${wusoolReasonLabel(w.reason)}${noteText ? ` - ${noteText}` : ""}`), "Amount": w.amount, "Total Bill": c.totalBill, "Total Wusool": c.totalPaid, "Baqi": c.total_udhar, "Status": c.total_udhar <= 0 ? "clear" : "pending" });
         }
-        // ✅ Har Return entry
         for (const r of c.returns) {
-          rows.push({ "Naam": c.name, "Phone": excelPhone(c.phone), "CNIC": excelPhone(c.cnic), "Date": excelDate(r.created_at), "Type": "Return", "Reason / Wajah": r.note || "", "Amount": -r.amount, "Total Bill": c.totalBill, "Total Wusool": c.totalPaid, "Baqi": c.total_udhar, "Status": c.total_udhar <= 0 ? "clear" : "pending" });
+          rows.push({ "Naam": c.name, "Phone": excelPhone(c.phone), "CNIC": excelPhone(c.cnic), "Date": excelDate(r.created_at), "Type": "Return", "Reason / Wajah": cleanReason(r.note || ""), "Amount": -r.amount, "Total Bill": c.totalBill, "Total Wusool": c.totalPaid, "Baqi": c.total_udhar, "Status": c.total_udhar <= 0 ? "clear" : "pending" });
         }
-        // ✅ Agar koi entry nahi, phir bhi summary line
         if (c.udharEntries.length === 0 && c.wusool.length === 0 && c.returns.length === 0) {
           rows.push({ "Naam": c.name, "Phone": excelPhone(c.phone), "CNIC": excelPhone(c.cnic), "Date": "", "Type": "Khata Summary", "Reason / Wajah": "", "Amount": 0, "Total Bill": c.totalBill, "Total Wusool": c.totalPaid, "Baqi": c.total_udhar, "Status": c.total_udhar <= 0 ? "clear" : "pending" });
         }
@@ -183,25 +192,50 @@ export default function CustomersPage() {
     } finally { setExporting(false); }
   }
 
-  function addOldKhata() {
-    if (savingOld) return;
-    if (!oldName.trim()) return alert("Naam likho");
-    if (!oldAmount || Number(oldAmount) <= 0) return alert("Udhar ki rakam likho");
-    setPendingOld(true);
+  // ✅ NAYA UDhar Khata
+  function addNewKhata() {
+    if (savingNew) return;
+    if (!newName.trim()) return alert("Naam likho");
+    if (!newAmount || Number(newAmount) <= 0) return alert("Udhar ki rakam likho");
+    setPendingNew(true);
   }
-  async function doAddOldKhata() {
-    if (!pendingOld || savingOld) return;
-    setSavingOld(true);
+  async function doAddNewKhata() {
+    if (!pendingNew || savingNew) return;
+    setSavingNew(true);
     try {
-      const extra = [oldCnic ? `CNIC: ${oldCnic}` : "", oldAddress ? `Address: ${oldAddress}` : "", oldGuarantor ? `Guarantor: ${oldGuarantor} (${oldGuarantorPhone})` : "", oldNote].filter(Boolean).join(" | ");
-      await addOldUdhar(oldName, oldPhone, Number(oldAmount), extra || "Purana Udhar - Diary se", { cnic: oldCnic, address: oldAddress, guarantor_name: oldGuarantor, guarantor_phone: oldGuarantorPhone }, oldDate);
-      alert(`✅ ${oldName} ka Rs ${oldAmount} purana udhar add ho gaya`);
-      setPendingOld(false);
-      setOldName(""); setOldPhone(""); setOldCnic(""); setOldAddress(""); setOldGuarantor(""); setOldGuarantorPhone(""); setOldAmount(""); setOldNote(""); setOldDate(""); setShowOld(false);
+      const extra = [newCnic ? `CNIC: ${newCnic}` : "", newAddress ? `Address: ${newAddress}` : "", newGuarantor ? `Guarantor: ${newGuarantor} (${newGuarantorPhone})` : "", newNote].filter(Boolean).join(" | ");
+      await addNewUdharKhata(newName, newPhone, Number(newAmount), extra || "Naya Udhar Khata", { cnic: newCnic, address: newAddress, guarantor_name: newGuarantor, guarantor_phone: newGuarantorPhone }, newDate);
+      alert(`✅ ${newName} ka Rs ${newAmount} naya udhar khata add ho gaya`);
+      setPendingNew(false);
+      setNewName(""); setNewPhone(""); setNewCnic(""); setNewAddress(""); setNewGuarantor(""); setNewGuarantorPhone(""); setNewAmount(""); setNewNote(""); setNewDate(""); setShowNew(false);
       void load();
     } catch (e) { alert("Fail: " + String(e)); }
-    finally { setSavingOld(false); }
+    finally { setSavingNew(false); }
   }
+
+  // ✅ Customer Edit — Save
+  async function doSaveCustEdit(id: number) {
+    if (savingCustEdit) return;
+    if (!editCustName.trim()) return alert("Naam likho");
+    setSavingCustEdit(true);
+    try {
+      await updateCustomer(id, { name: editCustName, phone: editCustPhone, cnic: editCustCnic, address: editCustAddress, guarantor_name: editCustGuarantor, guarantor_phone: editCustGuarantorPhone });
+      setEditingCust(null);
+      alert("✅ Naam / Phone Edit ho gaya — Baqi hisaab same rahega");
+      void load();
+    } catch (e) { alert("Fail: " + String(e)); }
+    finally { setSavingCustEdit(false); }
+  }
+  function startCustEdit(c: CustomerFull) {
+    setEditingCust(c.id);
+    setEditCustName(c.name);
+    setEditCustPhone(c.phone || "");
+    setEditCustCnic(c.cnic || "");
+    setEditCustAddress(c.address || "");
+    setEditCustGuarantor(c.guarantor_name || "");
+    setEditCustGuarantorPhone(c.guarantor_phone || "");
+  }
+
   function handleDeleteEntry(id: number, amount: number, note?: string) {
     if (isLockedEntry(note)) return alert("🔒 Ye Qist / Advance / Return ki entry hai — is ko Khata se Edit / Delete nahi kar sakte.");
     setPendingDeleteEntry({ id, amount, note });
@@ -297,21 +331,21 @@ export default function CustomersPage() {
         </div>
       </div>
       <input className="w-full bg-white border px-4 py-3 rounded-xl mt-3 outline-none focus:ring-2 focus:ring-blue-500 text-sm" placeholder="🔍 Search customer / CNIC / phone / IMEI 1 / IMEI 2 / mobile..." value={search} onChange={(e) => setSearch(e.target.value)} />
-      <button onClick={() => setShowOld(!showOld)} className="w-full bg-amber-500 hover:bg-amber-600 text-white py-3 rounded-xl font-black mt-3 text-sm">{showOld ? "✕ Band Karo" : "➕ Purana Udhar Add Karo — Diary / Copy wala"}</button>
-      {showOld && (
+      <button onClick={() => setShowNew(!showNew)} className="w-full bg-amber-500 hover:bg-amber-600 text-white py-3 rounded-xl font-black mt-3 text-sm">{showNew ? "✕ Band Karo" : "➕ Naya Udhar Khata Add Karo"}</button>
+      {showNew && (
         <div className="bg-amber-50 border border-amber-200 p-3 rounded-xl mt-2 space-y-2">
-          <input value={oldName} onChange={(e) => setOldName(e.target.value)} placeholder="👤 Naam — e.g. Ali Shewa" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" />
-          <input value={oldPhone} onChange={(e) => setOldPhone(e.target.value)} placeholder="📞 Phone — e.g. 03028338389" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" />
-          <input value={oldCnic} onChange={(e) => setOldCnic(e.target.value)} placeholder="🪪 CNIC — e.g. 16202-1234567-1" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" />
-          <input value={oldAddress} onChange={(e) => setOldAddress(e.target.value)} placeholder="🏠 Address — Gaon / Mohalla" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" />
-          <div className="grid grid-cols-2 gap-2"><input value={oldGuarantor} onChange={(e) => setOldGuarantor(e.target.value)} placeholder="👤 Guarantor Naam" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" /><input value={oldGuarantorPhone} onChange={(e) => setOldGuarantorPhone(e.target.value)} placeholder="📞 Guarantor Phone" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" /></div>
-          {oldName.trim() && list.filter(c => c.name.toLowerCase().includes(oldName.trim().toLowerCase())).slice(0, 3).map(c => (<p key={c.id} className="text-xs bg-yellow-100 px-2 py-1.5 rounded font-bold">⚠️ Ye pehle se hai: {c.name} — {c.phone || "No Phone"} — Baqi Rs {c.total_udhar.toLocaleString()} — Isi me jayega, naya nahi banega</p>))}
-          {oldPhone.trim().length >= 9 && list.filter(c => (c.phone || "").replace(/[\s-]/g, "").endsWith(oldPhone.trim().replace(/[\s-]/g, "").slice(-9))).slice(0, 3).map(c => (<p key={c.id} className="text-xs bg-yellow-100 px-2 py-1.5 rounded font-bold">📞 Is number pe pehle se hai: {c.name} — Baqi Rs {c.total_udhar.toLocaleString()}</p>))}
+          <input value={newName} onChange={(e) => setNewName(e.target.value)} placeholder="👤 Naam — e.g. Ali Shewa" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" />
+          <input value={newPhone} onChange={(e) => setNewPhone(e.target.value)} placeholder="📞 Phone — e.g. 03028338389" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" />
+          <input value={newCnic} onChange={(e) => setNewCnic(e.target.value)} placeholder="🪪 CNIC — e.g. 16202-1234567-1" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" />
+          <input value={newAddress} onChange={(e) => setNewAddress(e.target.value)} placeholder="🏠 Address — Gaon / Mohalla" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" />
+          <div className="grid grid-cols-2 gap-2"><input value={newGuarantor} onChange={(e) => setNewGuarantor(e.target.value)} placeholder="👤 Guarantor Naam" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" /><input value={newGuarantorPhone} onChange={(e) => setNewGuarantorPhone(e.target.value)} placeholder="📞 Guarantor Phone" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" /></div>
+          {newName.trim() && list.filter(c => c.name.toLowerCase().includes(newName.trim().toLowerCase())).slice(0, 3).map(c => (<p key={c.id} className="text-xs bg-yellow-100 px-2 py-1.5 rounded font-bold">⚠️ Ye pehle se hai: {c.name} — {c.phone || "No Phone"} — Baqi Rs {c.total_udhar.toLocaleString()} — Isi me jayega, naya nahi banega</p>))}
+          {newPhone.trim().length >= 9 && list.filter(c => (c.phone || "").replace(/[\s-]/g, "").endsWith(newPhone.trim().replace(/[\s-]/g, "").slice(-9))).slice(0, 3).map(c => (<p key={c.id} className="text-xs bg-yellow-100 px-2 py-1.5 rounded font-bold">📞 Is number pe pehle se hai: {c.name} — Baqi Rs {c.total_udhar.toLocaleString()}</p>))}
           <label className="block text-xs font-bold text-slate-600">📅 Udhar kab ka hai? — Date select karo</label>
-          <input type="date" value={oldDate} onChange={(e) => setOldDate(e.target.value)} className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm font-bold" />
-          <input type="number" value={oldAmount} onChange={(e) => setOldAmount(e.target.value)} placeholder="💰 Kitna Udhar hai? e.g. 5000" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm font-black" />
-          <input value={oldNote} onChange={(e) => setOldNote(e.target.value)} placeholder="📝 Note — e.g. Purana khata, diary se" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" />
-          <button onClick={() => addOldKhata()} disabled={savingOld} className="w-full bg-slate-900 text-white py-3 rounded-lg font-black text-sm disabled:opacity-50">{savingOld ? "⏳ Saving..." : "✅ Save Purana Udhar"}</button>
+          <input type="date" value={newDate} onChange={(e) => setNewDate(e.target.value)} className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm font-bold" />
+          <input type="number" value={newAmount} onChange={(e) => setNewAmount(e.target.value)} placeholder="💰 Kitna Udhar hai? e.g. 5000" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm font-black" />
+          <input value={newNote} onChange={(e) => setNewNote(e.target.value)} placeholder="📝 Note — e.g. Phone liya tha" className="w-full bg-white px-3 py-2.5 rounded-lg border outline-none text-sm" />
+          <button onClick={() => addNewKhata()} disabled={savingNew} className="w-full bg-slate-900 text-white py-3 rounded-lg font-black text-sm disabled:opacity-50">{savingNew ? "⏳ Saving..." : "✅ Save Naya Udhar Khata"}</button>
         </div>
       )}
       <div className="space-y-3 mt-3">
@@ -319,10 +353,24 @@ export default function CustomersPage() {
           <div key={c.id} className="bg-white rounded-2xl border overflow-hidden">
             <div onClick={() => setExpanded(expanded === c.id ? null : c.id)} className="w-full px-5 py-4 flex justify-between items-start text-left cursor-pointer hover:bg-slate-50">
               <div><p className="font-black text-sm">{c.name} <span className="text-slate-400 font-bold text-xs">#{c.id}</span></p><p className="text-[11px] text-slate-500 mt-0.5">{c.phone || "No Phone"}{c.cnic ? ` • CNIC ${c.cnic}` : ""} • {c.sales.length} Bills</p>{c.address && <p className="text-[11px] text-slate-500">🏠 {c.address}</p>}{c.guarantor_name && <p className="text-[11px] text-amber-600 font-bold">Guarantor: {c.guarantor_name} {c.guarantor_phone || ""}</p>}<p className="text-xs mt-1"><span className="text-blue-500 font-bold">Rs {c.total_udhar.toLocaleString()}</span> <span className="text-slate-500">Bill Rs {c.totalBill.toLocaleString()} Paid Rs {c.totalPaid.toLocaleString()}{c.returns.length > 0 ? ` Return Rs ${c.returns.reduce((a, k) => a + k.amount, 0).toLocaleString()}` : ""}</span></p></div>
-              <div className="flex gap-2 items-center shrink-0" onClick={(e) => e.stopPropagation()}>{c.total_udhar <= 0 ? (<><span className="px-4 py-2 rounded-full text-xs font-bold bg-emerald-100 text-emerald-700">✅ Clear</span><button onClick={() => handleDeleteCustomer(c.id, c.name)} className="bg-blue-50 text-blue-600 border border-blue-200 px-3 py-2 rounded-full text-xs font-bold hover:bg-blue-600 hover:text-white transition">🗑️ Delete</button></>) : (<span className="px-4 py-2 rounded-full text-xs font-bold bg-blue-600 text-white">Wusool</span>)}</div>
+              <div className="flex gap-2 items-center shrink-0" onClick={(e) => e.stopPropagation()}>
+                <button onClick={() => startCustEdit(c)} className="bg-white border px-3 py-2 rounded-full text-xs font-bold">✏️ Edit</button>
+                {c.total_udhar <= 0 ? (<><span className="px-4 py-2 rounded-full text-xs font-bold bg-emerald-100 text-emerald-700">✅ Clear</span><button onClick={() => handleDeleteCustomer(c.id, c.name)} className="bg-blue-50 text-blue-600 border border-blue-200 px-3 py-2 rounded-full text-xs font-bold hover:bg-blue-600 hover:text-white transition">🗑️ Delete</button></>) : (<span className="px-4 py-2 rounded-full text-xs font-bold bg-blue-600 text-white">Wusool</span>)}
+              </div>
             </div>
             {expanded === c.id && (
               <div className="px-5 pb-4 border-t pt-3">
+                {editingCust === c.id && (
+                  <div className="bg-slate-50 border rounded-xl p-3 mb-3 space-y-2">
+                    <p className="font-black text-sm">✏️ Naam / Phone Edit Karo — Baqi hisaab same rahega</p>
+                    <input value={editCustName} onChange={(e) => setEditCustName(e.target.value)} placeholder="👤 Naam" className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" />
+                    <input value={editCustPhone} onChange={(e) => setEditCustPhone(e.target.value)} placeholder="📞 Phone — e.g. 03028338389" className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" />
+                    <input value={editCustCnic} onChange={(e) => setEditCustCnic(e.target.value)} placeholder="🪪 CNIC" className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" />
+                    <input value={editCustAddress} onChange={(e) => setEditCustAddress(e.target.value)} placeholder="🏠 Address" className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" />
+                    <div className="grid grid-cols-2 gap-2"><input value={editCustGuarantor} onChange={(e) => setEditCustGuarantor(e.target.value)} placeholder="👤 Guarantor Naam" className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" /><input value={editCustGuarantorPhone} onChange={(e) => setEditCustGuarantorPhone(e.target.value)} placeholder="📞 Guarantor Phone" className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" /></div>
+                    <div className="flex gap-2"><button onClick={() => setEditingCust(null)} className="flex-1 bg-white border py-2.5 rounded-xl font-bold text-sm">Cancel</button><button onClick={() => void doSaveCustEdit(c.id)} disabled={savingCustEdit} className="flex-1 bg-blue-600 text-white py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">{savingCustEdit ? "..." : "✅ Save"}</button></div>
+                  </div>
+                )}
                 {c.udharEntries.length > 0 && (
                   <div className="mt-1 mb-3">
                     <p className="font-black text-sm">📒 Udhar History - {c.name}</p>
@@ -341,7 +389,7 @@ export default function CustomersPage() {
                   {c.sales.flatMap((s) => s.items).map((it, idx) => (
                     <div key={idx} className="flex justify-between items-center bg-slate-50 rounded-xl px-3 py-2"><div><p className="font-bold text-sm">{it.product_name} {imeiLabel(it.imei, it.imei2) ? <span className="text-[10px] bg-yellow-100 px-1.5 py-0.5 rounded font-bold">{imeiLabel(it.imei, it.imei2)}</span> : null}</p><p className="text-[11px] text-slate-500">Qty {Number(it.qty)} pcs • Rs {it.price} • Bill #{it.sale_id}</p></div><b className="text-sm">Rs {(it.price * it.qty).toFixed(2)}</b></div>
                   ))}
-                  {c.sales.length === 0 && <p className="text-slate-400 text-sm">Koi sale record nahi — Opening / Purana Udhar tha</p>}
+                  {c.sales.length === 0 && <p className="text-slate-400 text-sm">Koi sale record nahi — Udhar Khata tha</p>}
                 </div>
                 <div className="mt-4">
                   <p className="font-bold text-sm">Wusool History - {c.name}</p>
@@ -376,8 +424,8 @@ export default function CustomersPage() {
           </div>
         ))}
       </div>
-      {filtered.length === 0 && (<div className="bg-white rounded-2xl border p-10 text-center mt-3"><p className="text-4xl">📒</p><p className="font-bold mt-2">Koi Khata nahi mila</p><p className="text-slate-500 text-sm">Purana Udhar upar wale button se add karo, ya Sale Page → Udhar → Naam likh ke Sale karo — Yahan auto Khata ban jayega.</p><a href="/dashboard/sales" className="inline-block bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm mt-3">→ POS Sale pe jao</a></div>)}
-      {pendingOld && (<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"><div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4"><p className="text-4xl text-center">📒</p><p className="font-black text-center mt-2 text-lg">{oldName} ka Rs {oldAmount} purana udhar add karna hai?</p><p className="text-slate-500 text-sm text-center mt-1">{oldPhone ? `Phone: ${oldPhone}` : ""} {oldNote ? `• ${oldNote}` : ""}</p><div className="flex gap-2 mt-4"><button onClick={() => setPendingOld(false)} disabled={savingOld} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button><button onClick={() => void doAddOldKhata()} disabled={savingOld} className="flex-1 bg-amber-500 text-white py-3 rounded-xl font-bold disabled:opacity-50">{savingOld ? "⏳ Saving..." : "✅ Haan, Add Karo"}</button></div></div></div>)}
+      {filtered.length === 0 && (<div className="bg-white rounded-2xl border p-10 text-center mt-3"><p className="text-4xl">📒</p><p className="font-bold mt-2">Koi Khata nahi mila</p><p className="text-slate-500 text-sm">Naya Udhar Khata upar wale button se add karo, ya Sale Page → Udhar → Naam likh ke Sale karo — Yahan auto Khata ban jayega.</p><a href="/dashboard/sales" className="inline-block bg-blue-600 hover:bg-blue-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm mt-3">→ POS Sale pe jao</a></div>)}
+      {pendingNew && (<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"><div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4"><p className="text-4xl text-center">📒</p><p className="font-black text-center mt-2 text-lg">{newName} ka Rs {newAmount} naya udhar khata add karna hai?</p><p className="text-slate-500 text-sm text-center mt-1">{newPhone ? `Phone: ${newPhone}` : ""} {newNote ? `• ${newNote}` : ""}</p><div className="flex gap-2 mt-4"><button onClick={() => setPendingNew(false)} disabled={savingNew} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button><button onClick={() => void doAddNewKhata()} disabled={savingNew} className="flex-1 bg-amber-500 text-white py-3 rounded-xl font-bold disabled:opacity-50">{savingNew ? "⏳ Saving..." : "✅ Haan, Add Karo"}</button></div></div></div>)}
       {pendingDeleteEntry && (<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"><div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4"><p className="text-4xl text-center">⚠️</p><p className="font-black text-center mt-2 text-lg">Ye Wusool entry delete karni hai?</p><p className="text-slate-500 text-sm text-center mt-1">Rs {pendingDeleteEntry.amount} • Baqi hisaab auto theek ho jayega</p><div className="flex gap-2 mt-4"><button onClick={() => setPendingDeleteEntry(null)} disabled={deletingEntry} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button><button onClick={() => void doDeleteEntry()} disabled={deletingEntry} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{deletingEntry ? "⏳ Deleting..." : "🗑️ Haan, Delete Karo"}</button></div></div></div>)}
       {pendingPayment && (<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"><div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4"><p className="text-4xl text-center">💰</p><p className="font-black text-center mt-2 text-lg">Rs {pendingPayment.amount} Wusool karna hai?</p><p className="text-slate-500 text-sm text-center mt-1">Reason: {pendingPayment.label}{pendingPayment.detail ? ` - ${pendingPayment.detail}` : ""}<br />Baqi Rs {pendingPayment.current - pendingPayment.amount} reh jayega</p><div className="flex gap-2 mt-4"><button onClick={() => setPendingPayment(null)} disabled={paying !== null} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button><button onClick={() => void doAddPayment()} disabled={paying !== null} className="flex-1 bg-blue-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{paying !== null ? "⏳ Saving..." : "✅ Haan, Wusool Karo"}</button></div></div></div>)}
       {pendingDeleteCustomer && (<div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50"><div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4"><p className="text-4xl text-center">⚠️</p><p className="font-black text-center mt-2 text-lg">{pendingDeleteCustomer.name} ka Khata DELETE karna hai?</p><p className="text-slate-500 text-sm text-center mt-1">Customer + Khata History delete ho jayega. Sales History (Bills) delete NAHI hogi. Pakka?</p><div className="flex gap-2 mt-4"><button onClick={() => setPendingDeleteCustomer(null)} disabled={deletingCustomer} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button><button onClick={() => void doDeleteCustomer()} disabled={deletingCustomer} className="flex-1 bg-red-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{deletingCustomer ? "⏳ Deleting..." : "🗑️ Haan, Delete Karo"}</button></div></div></div>)}

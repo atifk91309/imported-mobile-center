@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
-import { getDb, addCashUdhar, addMoreCashUdhar, addKhataPayment, deleteKhataEntry, updateKhataEntry, CASH_UDHAR_REASONS, SHOP, type Customer, type KhataEntry } from "@/lib/db";
+import { getDb, addCashUdhar, addMoreCashUdhar, addKhataPayment, deleteKhataEntry, updateKhataEntry, updateCustomer, CASH_UDHAR_REASONS, cashUdharReasonLabel, SHOP, type Customer, type KhataEntry } from "@/lib/db";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
 type Period = "today" | "week" | "month" | "year" | "all";
@@ -21,11 +21,10 @@ function waNumber(phone?: string): string {
   if (p.length === 10) return "92" + p;
   return p;
 }
-// ✅ Excel helpers
 function excelPhone(p?: string) { return (p || "").replace(/\D/g, ""); }
 function excelDate(d?: string) { return (d || "").slice(0, 10); }
+function cleanReason(s: string) { return (s || "").replace(/[^\x00-\x7F]/g, "").replace(/\s+/g, " ").trim(); }
 
-// ✅ Asli Excel — width + wrap ke saath, kuch kate ga nahi
 async function downloadExcel(filename: string, rows: Record<string, string | number>[]) {
   if (rows.length === 0) return alert("Export ke liye koi data nahi hai");
   const headers = Object.keys(rows[0]);
@@ -44,10 +43,7 @@ async function downloadExcel(filename: string, rows: Record<string, string | num
   }).join("")}</tr>`).join("");
   const html = `<html><head><meta charset="utf-8"></head><body><table><colgroup>${cols}</colgroup><tr>${head}</tr>${body}</table></body></html>`;
   try {
-    const path = await invoke<string>("export_csv", {
-      filename: `${filename}-${new Date().toISOString().slice(0, 10)}.xls`,
-      content: html,
-    });
+    const path = await invoke<string>("export_csv", { filename: `${filename}-${new Date().toISOString().slice(0, 10)}.xls`, content: html });
     alert(`✅ Excel save ho gayi:\n${path}\nAb kholo — sab columns poore dikhenge`);
   } catch (e) {
     if (String(e) === "Cancelled") return;
@@ -102,6 +98,16 @@ export default function CashUdharPage() {
   const [deletingWusool, setDeletingWusool] = useState(false);
   const [exporting, setExporting] = useState(false);
 
+  // ✅ NAYA — Customer Edit — Naam / Phone / CNIC / Address
+  const [editingCust, setEditingCust] = useState<number | null>(null);
+  const [editCustName, setEditCustName] = useState("");
+  const [editCustPhone, setEditCustPhone] = useState("");
+  const [editCustCnic, setEditCustCnic] = useState("");
+  const [editCustAddress, setEditCustAddress] = useState("");
+  const [editCustGuarantor, setEditCustGuarantor] = useState("");
+  const [editCustGuarantorPhone, setEditCustGuarantorPhone] = useState("");
+  const [savingCustEdit, setSavingCustEdit] = useState(false);
+
   async function load() {
     const db = await getDb();
     const custs = await db.select<Customer[]>("SELECT * FROM customers ORDER BY id DESC");
@@ -122,7 +128,6 @@ export default function CashUdharPage() {
   const q = search.trim().toLowerCase();
   const filtered = !q ? list : list.filter((c) => c.name.toLowerCase().includes(q) || (c.phone || "").includes(q) || (c.cnic || "").includes(q));
 
-  // ✅ FIXED — Excel — Phone / Date / Reason sahi
   async function exportCashUdhar() {
     if (exporting) return;
     setExporting(true);
@@ -137,7 +142,7 @@ export default function CashUdharPage() {
             "CNIC": excelPhone(c.cnic),
             "Date": excelDate(k.created_at),
             "Type": k.type === "udhar" ? (isAur ? "Aur Diya" : "Cash Diya") : "Cash Wusool",
-            "Reason / Wajah": k.note || "",
+            "Reason / Wajah": cleanReason(k.note || ""),
             "Amount": k.amount,
             "Total Diya": c.given,
             "Total Wusool": c.wusool,
@@ -149,7 +154,6 @@ export default function CashUdharPage() {
     } finally { setExporting(false); }
   }
 
-  // ✅ FIXED — Aur Diya — Reason Manual, user khud likhega
   async function doAddMore(c: CashCust) {
     if (addingMore !== null) return;
     const amt = Number(moreAmt[c.id] || 0);
@@ -180,14 +184,39 @@ export default function CashUdharPage() {
     setSaving(true);
     try {
       const extra = [cnic ? `CNIC: ${cnic}` : "", address ? `Address: ${address}` : "", guarantor ? `Guarantor: ${guarantor} (${guarantorPhone})` : "", note].filter(Boolean).join(" | ");
+      // ✅ Other ho to detail bhejo, warna reason value bhejo — db me label ban jayega
       const purposeToSend = cashReason === "other" ? cashReasonDetail.trim() : cashReason;
       await addCashUdhar(name, phone, Number(amount), extra || "Cash Udhar diya", { cnic, address, guarantor_name: guarantor, guarantor_phone: guarantorPhone }, date, purposeToSend);
-      alert(`✅ ${name} ko Rs ${amount} cash udhar de diya`);
+      const reasonLabel = cashReason === "other" ? cashReasonDetail.trim() : cashUdharReasonLabel(cashReason);
+      alert(`✅ ${name} ko Rs ${amount} cash udhar de diya — ${reasonLabel}`);
       setPendingSave(false);
       setName(""); setPhone(""); setCnic(""); setAddress(""); setGuarantor(""); setGuarantorPhone(""); setAmount(""); setNote(""); setDate(""); setCashReason(""); setCashReasonDetail(""); setShowForm(false);
       void load();
     } catch (e) { alert("Fail: " + String(e)); }
     finally { setSaving(false); }
+  }
+
+  // ✅ Customer Edit — Save
+  async function doSaveCustEdit(id: number) {
+    if (savingCustEdit) return;
+    if (!editCustName.trim()) return alert("Naam likho");
+    setSavingCustEdit(true);
+    try {
+      await updateCustomer(id, { name: editCustName, phone: editCustPhone, cnic: editCustCnic, address: editCustAddress, guarantor_name: editCustGuarantor, guarantor_phone: editCustGuarantorPhone });
+      setEditingCust(null);
+      alert("✅ Naam / Phone Edit ho gaya — Baqi hisaab same rahega");
+      void load();
+    } catch (e) { alert("Fail: " + String(e)); }
+    finally { setSavingCustEdit(false); }
+  }
+  function startCustEdit(c: CashCust) {
+    setEditingCust(c.id);
+    setEditCustName(c.name);
+    setEditCustPhone(c.phone || "");
+    setEditCustCnic(c.cnic || "");
+    setEditCustAddress(c.address || "");
+    setEditCustGuarantor(c.guarantor_name || "");
+    setEditCustGuarantorPhone(c.guarantor_phone || "");
   }
 
   function doWusool(c: CashCust) {
@@ -309,10 +338,24 @@ export default function CashUdharPage() {
                   {c.guarantor_name && <p className="text-[11px] text-amber-600 font-bold">Guarantor: {c.guarantor_name} {c.guarantor_phone || ""}</p>}
                   <p className="text-xs mt-1"><span className="text-blue-500 font-bold">Cash Baqi Rs {c.baqi.toLocaleString()}</span> <span className="text-slate-500">Diya Rs {c.given.toLocaleString()} • Wusool Rs {c.wusool.toLocaleString()}</span></p>
                 </div>
-                <span className={`px-4 py-2 rounded-full text-xs font-bold shrink-0 ${c.baqi <= 0 ? "bg-emerald-100 text-emerald-700" : "bg-blue-600 text-white"}`}>{c.baqi <= 0 ? "✅ Clear" : "Cash Wusool"}</span>
+                <div className="flex gap-2 items-center shrink-0" onClick={(e) => e.stopPropagation()}>
+                  <button onClick={() => startCustEdit(c)} className="bg-white border px-3 py-2 rounded-full text-xs font-bold">✏️ Edit</button>
+                  <span className={`px-4 py-2 rounded-full text-xs font-bold ${c.baqi <= 0 ? "bg-emerald-100 text-emerald-700" : "bg-blue-600 text-white"}`}>{c.baqi <= 0 ? "✅ Clear" : "Cash Wusool"}</span>
+                </div>
               </div>
               {expanded === c.id && (
                 <div className="px-5 pb-4 border-t pt-3">
+                  {editingCust === c.id && (
+                    <div className="bg-slate-50 border rounded-xl p-3 mb-3 space-y-2">
+                      <p className="font-black text-sm">✏️ Naam / Phone Edit Karo — Baqi hisaab same rahega</p>
+                      <input value={editCustName} onChange={(e) => setEditCustName(e.target.value)} placeholder="👤 Naam" className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" />
+                      <input value={editCustPhone} onChange={(e) => setEditCustPhone(e.target.value)} placeholder="📞 Phone — e.g. 03028338389" className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" />
+                      <input value={editCustCnic} onChange={(e) => setEditCustCnic(e.target.value)} placeholder="🪪 CNIC" className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" />
+                      <input value={editCustAddress} onChange={(e) => setEditCustAddress(e.target.value)} placeholder="🏠 Address" className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" />
+                      <div className="grid grid-cols-2 gap-2"><input value={editCustGuarantor} onChange={(e) => setEditCustGuarantor(e.target.value)} placeholder="👤 Guarantor Naam" className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" /><input value={editCustGuarantorPhone} onChange={(e) => setEditCustGuarantorPhone(e.target.value)} placeholder="📞 Guarantor Phone" className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" /></div>
+                      <div className="flex gap-2"><button onClick={() => setEditingCust(null)} className="flex-1 bg-white border py-2.5 rounded-xl font-bold text-sm">Cancel</button><button onClick={() => void doSaveCustEdit(c.id)} disabled={savingCustEdit} className="flex-1 bg-blue-600 text-white py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">{savingCustEdit ? "..." : "✅ Save"}</button></div>
+                    </div>
+                  )}
                   <p className="font-black text-sm">💸 Cash History - {c.name} ({period === "today" ? "Aaj" : period === "week" ? "Is Haftay" : period === "month" ? "Is Mahinay" : period === "year" ? "Is Saal" : "Sab"})</p>
                   <div className="space-y-1 mt-2">
                     {periodEntries.map((k) => (

@@ -1,6 +1,7 @@
 "use client";
 import { useEffect, useMemo, useState } from "react";
 import { getDb, processReturn, SHOP, type Sale, type SaleItem } from "@/lib/db";
+import { invoke } from "@tauri-apps/api/core";
 
 type SaleWithItems = Sale & { items: SaleItem[]; customerName: string };
 type Period = "today" | "weekly" | "monthly" | "all";
@@ -15,6 +16,33 @@ function imeiLabel(imei?: string, imei2?: string): string {
   if (b) return `(IMEI 2: ${b})`;
   return "";
 }
+// ✅ Excel helpers — same jaisa Khata / Qarz / Qist page me hai
+function excelPhone(p?: string) { return (p || "").replace(/\D/g, ""); }
+function excelDate(d?: string) { return (d || "").slice(0, 10); }
+function cleanReason(s: string) { return (s || "").replace(/[^\x00-\x7F]/g, "").replace(/\s+/g, " ").trim(); }
+async function downloadExcel(filename: string, rows: Record<string, string | number>[]) {
+  if (rows.length === 0) return alert("Export ke liye koi data nahi hai");
+  const headers = Object.keys(rows[0]);
+  const widths: Record<string, number> = {
+    "Bill #": 90, "Naam": 150, "Date": 115, "Type": 110, "Item": 220, "IMEI": 280,
+    "Qty": 70, "Price": 110, "Amount": 110, "Total Bill": 120, "Cash": 110, "Change": 110, "Profit": 110, "Status": 90,
+  };
+  const esc = (v: string | number) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const cols = headers.map((h) => `<col width="${widths[h] || 120}">`).join("");
+  const head = headers.map((h) => `<th style="background:#0f172a;color:#fff;font-weight:bold;padding:6px;border:1px solid #999;text-align:left;">${esc(h)}</th>`).join("");
+  const body = rows.map((r) => `<tr>${headers.map((h) => {
+    const isText = h === "Date" || h === "IMEI";
+    return `<td style="padding:6px;border:1px solid #ccc;${isText ? "mso-number-format:\\@;" : ""}">${esc(r[h])}</td>`;
+  }).join("")}</tr>`).join("");
+  const html = `<html><head><meta charset="utf-8"></head><body><table><colgroup>${cols}</colgroup><tr>${head}</tr>${body}</table></body></html>`;
+  try {
+    const path = await invoke<string>("export_csv", { filename: `${filename}-${new Date().toISOString().slice(0, 10)}.xls`, content: html });
+    alert(`✅ Excel save ho gayi:\n${path}\nAb kholo — sab columns poore dikhenge`);
+  } catch (e) {
+    if (String(e) === "Cancelled") return;
+    alert("Fail: " + String(e));
+  }
+}
 
 export default function History() {
   const [sales, setSales] = useState<SaleWithItems[]>([]);
@@ -27,7 +55,7 @@ export default function History() {
   const [returnQty, setReturnQty] = useState<Record<string, number>>({});
   const [paperSize, setPaperSize] = useState<PaperSize>("80mm");
   const [printing, setPrinting] = useState(false);
-  // ✅ NAYA — Tauri me confirm() nahi chalta, is liye popup:
+  const [exporting, setExporting] = useState(false);
   const [pendingReturn, setPendingReturn] = useState<{ sale: SaleWithItems; item: SaleItem; qty: number } | null>(null);
   const [returning, setReturning] = useState(false);
 
@@ -64,7 +92,6 @@ export default function History() {
     })));
     const u = await db.select<{ t: number }[]>("SELECT COALESCE(SUM(total_udhar),0) as t FROM customers");
     setUdharPending(u[0]?.t ?? 0);
-    // ✅ Cash Baqi alag — sirf Cash wali entries se:
     const cashRow = await db.select<{ t: number }[]>(`
       SELECT COALESCE(SUM(CASE WHEN type='udhar' THEN amount ELSE 0 END),0)
            - COALESCE(SUM(CASE WHEN type='paid' THEN amount ELSE 0 END),0) as t
@@ -75,13 +102,11 @@ export default function History() {
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); }, []);
 
-  // ✅ NAYA — confirm() hata diya, ab sirf popup kholega:
   async function handlePartialReturn(sale: SaleWithItems, item: SaleItem, qty: number) {
     if (qty <= 0 || qty > item.qty) return alert(`Sirf 1 se ${item.qty} tak return ho sakta hai`);
     setPendingReturn({ sale, item, qty });
   }
 
-  // ✅ NAYA — Asli Return, popup ke YES se chalega:
   async function doReturn() {
     if (!pendingReturn || returning) return;
     const { sale, item, qty } = pendingReturn;
@@ -142,7 +167,6 @@ export default function History() {
     const itemsHtml = sale.items.map((c) => `<tr><td style="border:2px solid #000; padding:3px 4px; text-align:left; font-weight:900;">${c.product_name.toUpperCase()}${imeiHtml(c.imei, c.imei2)}</td><td style="border:2px solid #000; padding:3px 4px; text-align:center; font-weight:900;">${Number(c.qty || 0)}</td><td style="border:2px solid #000; padding:3px 4px; text-align:right; font-weight:900;">${fmt(Number(c.price || 0))}</td><td style="border:2px solid #000; padding:3px 4px; text-align:right; font-weight:900;">${fmt(Number(c.price || 0) * Number(c.qty || 0))}</td></tr>`).join("");
     const totalQty = sale.items.reduce((s, c) => s + Number(c.qty || 0), 0);
     const d = new Date(sale.created_at);
-    // ✅ NAYA — Cash pe bhi agar naam hai to naam print hoga, warna CASH:
     const printCustomer = sale.customerName && sale.customerName !== "Walk-in" ? sale.customerName.toUpperCase() : "CASH";
     const html = `<html><head><meta charset="utf-8"><title>Bill #${sale.id} - Reprint</title><style>@page { size: ${pageW} auto; margin: 0; } * { margin:0; padding:0; box-sizing:border-box; } body { font-family: Arial; font-weight:900; width: ${bodyW}; margin: 0 auto; font-size: 13px; color:#000; background:#fff; } h1 { font-size: 20px; text-align:center; } .addr { text-align:center; font-size: 11px; line-height:1.3; margin-top:2px; } table { width:100%; border-collapse:collapse; border:2px solid #000; margin-top:6px; } th, td { border:2px solid #000; padding:3px 4px; font-weight:900; } .thanks { text-align:center; margin-top:10px; }</style></head><body><h1>${SHOP.name.toUpperCase()}</h1><div class="addr">${SHOP.address}<br/>${SHOP.owner}: ${SHOP.phone}</div><p style="margin-top:5px;">Bill #${sale.id} • ${d.toLocaleDateString("en-GB")} ${d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}</p><p>Customer: ${printCustomer} (REPRINT)</p><table><tr><th style="text-align:left">Item</th><th>Qty</th><th style="text-align:right">Price</th><th style="text-align:right">Amount</th></tr>${itemsHtml}</table><table><tr><td>Sub Total</td><td style="text-align:right">${fmt(sale.total)}</td></tr><tr><td><b>Grand Total</b></td><td style="text-align:right"><b>${fmt(sale.total)}</b></td></tr><tr><td>Payment</td><td style="text-align:right">${sale.type === "udhar" ? "0.00" : fmt(sale.cash)}</td></tr><tr><td>Change</td><td style="text-align:right">${sale.type === "cash" ? fmt(sale.change_amt) : "0.00"}</td></tr></table><p style="margin-top:5px;">Items: ${totalQty} pcs</p><div class="thanks">THANK YOU<br/>FOR YOUR KIND VISIT.</div></body></html>`;
     void openPrintWindow(html, `Bill #${sale.id} - Reprint`);
@@ -159,7 +183,6 @@ export default function History() {
         const d = new Date(s.created_at);
         if (!Number.isNaN(d.getTime()) && d < start) return false;
       }
-      // ✅ Qist filter — Qist bhi Udhar me aayegi, aur alag Qist button se bhi:
       if (filter === "cash" && s.type !== "cash") return false;
       if (filter === "udhar" && s.type !== "udhar" && s.type !== "qist") return false;
       if (filter === "qist" && s.type !== "qist") return false;
@@ -173,6 +196,25 @@ export default function History() {
       return true;
     });
   }, [sales, period, filter, search]);
+
+  // ✅ NAYA — History Excel — filtered list hi jayegi
+  async function exportHistory() {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const rows: Record<string, string | number>[] = [];
+      for (const s of filtered) {
+        if (s.items.length === 0) {
+          rows.push({ "Bill #": s.id, "Naam": s.customerName, "Date": excelDate(s.created_at), "Type": s.type, "Item": "", "IMEI": "", "Qty": 0, "Price": 0, "Amount": 0, "Total Bill": s.total, "Cash": s.cash, "Change": s.change_amt, "Profit": s.profit ?? 0, "Status": s.type });
+          continue;
+        }
+        for (const it of s.items) {
+          rows.push({ "Bill #": s.id, "Naam": s.customerName, "Date": excelDate(s.created_at), "Type": s.type, "Item": cleanReason(it.product_name), "IMEI": imeiLabel(it.imei, it.imei2), "Qty": it.qty, "Price": it.price, "Amount": it.price * it.qty, "Total Bill": s.total, "Cash": s.cash, "Change": s.change_amt, "Profit": s.profit ?? 0, "Status": s.type });
+        }
+      }
+      await downloadExcel("Sales-History-Report", rows);
+    } finally { setExporting(false); }
+  }
 
   const groups = useMemo(() => {
     const map = new Map<string, { label: string; sales: SaleWithItems[] }>();
@@ -212,6 +254,7 @@ export default function History() {
               <option value="58mm">58mm</option>
             </select>
           </label>
+          <button onClick={() => void exportHistory()} disabled={exporting} className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 rounded-full text-sm font-bold disabled:opacity-50">{exporting ? "⏳ Saving..." : "📥 Excel"}</button>
           <a href="/dashboard/sales" className="bg-blue-600 text-white px-4 py-2 rounded-full text-sm font-bold hover:bg-blue-700">+ New Sale</a>
         </div>
       </div>
@@ -274,7 +317,7 @@ export default function History() {
                     {expanded === s.id && (
                       <div className="mt-2 bg-slate-50 rounded-xl p-3 text-xs space-y-2">
                         {s.items.map((it, idx) => {
-                          const key = `${s.id}-${it.product_id}`;
+                          const key = `${s.id}-${it.id}`;
                           const rq = returnQty[key] ?? 1;
                           return (
                             <div key={idx} className="bg-white rounded-lg p-2 border">
@@ -308,7 +351,6 @@ export default function History() {
         </div>
       )}
 
-      {/* ✅ NAYA — Return Confirm Popup (Tauri-safe, confirm() nahi) */}
       {pendingReturn && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
           <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">

@@ -12,7 +12,7 @@ export const SHOP = {
 export const WUSOOL_REASONS = [
   { value: "phone", label: "📱 Phone - Qist / Udhar" },
   { value: "accessories", label: "🎧 Accessories" },
-  { value: "purana_udhar", label: "📒 Purana Udhar" },
+  { value: "purana_udhar", label: "📒 Udhar - Khata" },
   { value: "cash_udhar", label: "💸 Cash Udhar Diya" }, // ✅ NAYA
   { value: "other", label: "📝 Other" },
 ] as const;
@@ -21,7 +21,7 @@ export type WusoolReason = (typeof WUSOOL_REASONS)[number]["value"];
 export function wusoolReasonLabel(reason?: string): string {
   const found = WUSOOL_REASONS.find((r) => r.value === (reason || "").trim());
   if (found) return found.label;
-  if (!reason?.trim()) return "📒 Purana - Reason nahi likha tha";
+  if (!reason?.trim()) return "📒 Reason nahi likha tha";
   return reason;
 }
 
@@ -1016,7 +1016,7 @@ export async function addKhataPayment(customerId: number, amount: number, reason
 
     // ✅ Basic check
     if (amount <= 0) throw new Error("Wusool amount likho");
-    if (!reason) throw new Error("Reason select karo - Phone / Accessories / Purana Udhar / Other");
+    if (!reason) throw new Error("Reason select karo - Phone / Accessories / Udhar Khata / Other");
 
     // ✅ Cash ka Baqi — sirf Cash wali entries se, Total se nahi
       let cashBaqi = 0;
@@ -1074,7 +1074,7 @@ export async function addKhataPayment(customerId: number, amount: number, reason
   });
 }
 
-export async function addOldUdhar(name: string, phone: string, amount: number, note: string, extra?: { cnic?: string; address?: string; guarantor_name?: string; guarantor_phone?: string }, date?: string): Promise<number> {
+export async function addNewUdharKhata(name: string, phone: string, amount: number, note: string, extra?: { cnic?: string; address?: string; guarantor_name?: string; guarantor_phone?: string }, date?: string): Promise<number> {
   return withWrite(async () => {
     const db = await getDb();
     if (!name.trim()) throw new Error("Naam likho");
@@ -1095,12 +1095,14 @@ export async function addOldUdhar(name: string, phone: string, amount: number, n
     // ✅ Sirf 1 entry — Date ke saath
     await db.execute(
       "INSERT INTO khata (customer_id, amount, note, type, reason, created_at) VALUES ($1,$2,$3,'udhar','purana_udhar',$4)",
-      [custId, amount, note.trim() || "Purana Udhar - Diary se", date ? `${date} 12:00:00` : nowLocal()]
+      [custId, amount, note.trim() || "Naya Udhar Khata", date ? `${date} 12:00:00` : nowLocal()]
     );
     await db.execute("UPDATE customers SET total_udhar = total_udhar + $1 WHERE id = $2", [amount, custId]);
     return custId;
   });
 }
+
+export const addOldUdhar = addNewUdharKhata;
 
 // ✅ NAYA - Kisi ko aaj 10k / 100k cash udhar diya ho to
 export async function addCashUdhar(name: string, phone: string, amount: number, note: string, extra?: { cnic?: string; address?: string; guarantor_name?: string; guarantor_phone?: string }, date?: string, cashPurpose?: string): Promise<number> {
@@ -1300,6 +1302,33 @@ export async function addMoreCashUdhar(customerId: number, amount: number, note:
       [customerId, amount, note.trim() || "Cash Udhar diya - Aur Diya", nowLocal()]
     );
     await db.execute("UPDATE customers SET total_udhar = total_udhar + $1 WHERE id = $2", [amount, customerId]);
+  });
+}
+
+// ✅ Khata + Cash Diya — Naam / Phone / CNIC / Address Edit
+export async function updateCustomer(
+  id: number,
+  data: { name: string; phone: string; cnic: string; address: string; guarantor_name: string; guarantor_phone: string }
+) {
+  return withWrite(async () => {
+    const db = await getDb();
+    if (!data.name.trim()) throw new Error("Naam likho");
+    await db.execute(
+      "UPDATE customers SET name = $1, phone = $2, cnic = $3, address = $4, guarantor_name = $5, guarantor_phone = $6 WHERE id = $7",
+      [data.name.trim(), normalizePhone(data.phone || ""), data.cnic || "", data.address || "", data.guarantor_name || "", data.guarantor_phone || "", id]
+    );
+  });
+}
+
+// ✅ Mera Qarz — Naam / Phone Edit
+export async function updateMyDebtPerson(id: number, name: string, phone: string) {
+  return withWrite(async () => {
+    const db = await getDb();
+    if (!name.trim()) throw new Error("Naam likho");
+    await db.execute(
+      "UPDATE my_debts SET person_name = $1, phone = $2 WHERE id = $3",
+      [name.trim(), normalizePhone(phone || ""), id]
+    );
   });
 }
 

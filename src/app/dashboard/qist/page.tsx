@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 import { getDb, createQistSale, payQist, deleteInstallment, processReturn, SHOP, WUSOOL_REASONS, wusoolReasonLabel, type Installment, type Product, type Sale, type SaleItem } from "@/lib/db";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { invoke } from "@tauri-apps/api/core";
 
 function imeiLabel(imei?: string, imei2?: string): string {
   const a = (imei || "").trim();
@@ -11,8 +12,6 @@ function imeiLabel(imei?: string, imei2?: string): string {
   if (b) return `IMEI 2: ${b}`;
   return "";
 }
-
-// ✅ WhatsApp Share — 03xx -> 92 3xx
 function waNumber(phone?: string): string {
   let p = (phone || "").replace(/\D/g, "");
   if (!p) return "";
@@ -20,11 +19,39 @@ function waNumber(phone?: string): string {
   if (p.length === 10) return "92" + p;
   return p;
 }
+// ✅ Excel helpers — same jaisa Khata / Qarz page me hai
+function excelPhone(p?: string) { return (p || "").replace(/\D/g, ""); }
+function excelDate(d?: string) { return (d || "").slice(0, 10); }
+function cleanReason(s: string) { return (s || "").replace(/[^\x00-\x7F]/g, "").replace(/\s+/g, " ").trim(); }
+async function downloadExcel(filename: string, rows: Record<string, string | number>[]) {
+  if (rows.length === 0) return alert("Export ke liye koi data nahi hai");
+  const headers = Object.keys(rows[0]);
+  const widths: Record<string, number> = {
+    "Naam": 150, "Phone": 140, "Model": 180, "IMEI": 280, "Date": 115,
+    "Type": 130, "Reason / Wajah": 280, "Amount": 110,
+    "Total Price": 120, "Advance": 110, "Baqi": 120, "Paid Qist": 90, "Har Qist": 110, "Status": 90,
+  };
+  const esc = (v: string | number) => String(v ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const cols = headers.map((h) => `<col width="${widths[h] || 120}">`).join("");
+  const head = headers.map((h) => `<th style="background:#0f172a;color:#fff;font-weight:bold;padding:6px;border:1px solid #999;text-align:left;">${esc(h)}</th>`).join("");
+  const body = rows.map((r) => `<tr>${headers.map((h) => {
+    const isText = h === "Phone" || h === "IMEI" || h === "Date";
+    return `<td style="padding:6px;border:1px solid #ccc;${isText ? "mso-number-format:\\@;" : ""}">${esc(r[h])}</td>`;
+  }).join("")}</tr>`).join("");
+  const html = `<html><head><meta charset="utf-8"></head><body><table><colgroup>${cols}</colgroup><tr>${head}</tr>${body}</table></body></html>`;
+  try {
+    const path = await invoke<string>("export_csv", { filename: `${filename}-${new Date().toISOString().slice(0, 10)}.xls`, content: html });
+    alert(`✅ Excel save ho gayi:\n${path}\nAb kholo — sab columns poore dikhenge`);
+  } catch (e) {
+    if (String(e) === "Cancelled") return;
+    alert("Fail: " + String(e));
+  }
+}
+
 type InstallmentWithPhone = Installment & { phone?: string };
 async function shareQistWhatsApp(i: InstallmentWithPhone) {
   const num = waNumber(i.phone);
   if (!num) return alert("Is customer ka Phone number nahi mila — Customer ka phone Khata / Customers se check karo");
-
   const msg =
 `Assalam-o-Alaikum ${i.customer_name} — ${SHOP.name}
 📱 Qist Hisab:
@@ -37,12 +64,8 @@ Jama Qistein: ${i.paid_qists}/${i.total_qists}
 ${i.next_due_date ? `Agli Qist: ${i.next_due_date} — Rs ${i.qist_amount.toLocaleString()}` : ""}
 
 Shukriya — ${SHOP.owner} (${SHOP.phone})`;
-
-  try {
-    await openUrl(`https://wa.me/${num}?text=${encodeURIComponent(msg)}`);
-  } catch (e) {
-    alert("WhatsApp nahi khula: " + String(e));
-  }
+  try { await openUrl(`https://wa.me/${num}?text=${encodeURIComponent(msg)}`); }
+  catch (e) { alert("WhatsApp nahi khula: " + String(e)); }
 }
 
 export default function QistPage() {
@@ -54,10 +77,9 @@ export default function QistPage() {
   const [payAmt, setPayAmt] = useState<Record<number, string>>({});
   const [payReason, setPayReason] = useState<Record<number, string>>({});
   const [payDetail, setPayDetail] = useState<Record<number, string>>({});
-
+  const [exporting, setExporting] = useState(false);
   const [stockList, setStockList] = useState<Product[]>([]);
   const [showSuggest, setShowSuggest] = useState(false);
-
   const [customerName, setCustomerName] = useState("");
   const [phone, setPhone] = useState("");
   const [cnic, setCnic] = useState("");
@@ -71,21 +93,17 @@ export default function QistPage() {
   const [advance, setAdvance] = useState("");
   const [qistAmount, setQistAmount] = useState("");
   const [totalQists, setTotalQists] = useState("5");
-
-  // ✅ Tauri me confirm() kaam nahi karta, is liye 4 apne popup:
   const [pendingSave, setPendingSave] = useState(false);
   const [pendingPay, setPendingPay] = useState<{ inst: Installment; amt: number; reason: string; detail: string; label: string } | null>(null);
   const [paying, setPaying] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<Installment | null>(null);
   const [deleting, setDeleting] = useState(false);
-  // ✅ NAYA — Qist Return:
   const [pendingReturn, setPendingReturn] = useState<Installment | null>(null);
   const [returning, setReturning] = useState(false);
 
 async function load() {
   const db = await getDb();
   const insts = await db.select<Installment[]>("SELECT * FROM installments ORDER BY status='active' DESC, next_due_date ASC, id DESC");
-  // ✅ Phone customers table se lao
   const custs = await db.select<{ id: number; phone: string }[]>("SELECT id, phone FROM customers");
   const phoneById = new Map(custs.map((c) => [c.id, c.phone]));
   const withPhone: InstallmentWithPhone[] = insts.map((x) => ({ ...x, phone: phoneById.get(x.customer_id) || "" }));
@@ -189,7 +207,6 @@ async function load() {
     finally { setDeleting(false); }
   }
 
-  // ✅ NAYA — Qist Return: pehle popup, YES pe asli Return:
   function doReturnQist(inst: Installment) {
     if (inst.status !== "active") return alert("Sirf Active Qist ka phone Return hoga");
     setPendingReturn(inst);
@@ -200,7 +217,6 @@ async function load() {
     setReturning(true);
     try {
       const db = await getDb();
-      // ✅ Qist Sale ka Bill dhoondo — pehle IMEI se, phir Customer + Model se
       let sale: Sale | null = null;
       if (inst.imei?.trim()) {
         const byImei = await db.select<Sale[]>("SELECT * FROM sales WHERE customer_id=$1 AND type='qist' AND imei=$2 ORDER BY id DESC LIMIT 1", [inst.customer_id, inst.imei.trim()]);
@@ -214,7 +230,6 @@ async function load() {
       const items = await db.select<SaleItem[]>("SELECT * FROM sale_items WHERE sale_id=$1 ORDER BY id ASC", [sale.id]);
       const item = items.find((x) => x.product_name === inst.phone_model) || items[0];
       if (!item) throw new Error("Bill me item nahi mila — History se Return karo");
-
       await processReturn({
         saleId: sale.id, itemId: item.id,
         productId: item.product_id ?? null, productName: item.product_name,
@@ -245,6 +260,34 @@ async function load() {
     return i.customer_name.toLowerCase().includes(q) || norm(i.customer_name).includes(qNorm) || i.phone_model.toLowerCase().includes(q) || norm(i.phone_model).includes(qNorm) || (i.imei || "").toLowerCase().includes(q) || (i.imei2 || "").toLowerCase().includes(q);
   });
 
+  // ✅ NAYA — Qist Excel — filtered list hi jayegi
+  async function exportQist() {
+    if (exporting) return;
+    setExporting(true);
+    try {
+      const rows: Record<string, string | number>[] = [];
+      for (const i of filtered) {
+        rows.push({
+          "Naam": i.customer_name,
+          "Phone": excelPhone(i.phone),
+          "Model": cleanReason(i.phone_model),
+          "IMEI": imeiLabel(i.imei, i.imei2),
+          "Date": excelDate(i.next_due_date),
+          "Type": "Qist Sale",
+          "Reason / Wajah": cleanReason(`Qist ${i.paid_qists}/${i.total_qists} paid`),
+          "Amount": i.total_price,
+          "Total Price": i.total_price,
+          "Advance": i.advance,
+          "Baqi": i.remaining,
+          "Paid Qist": i.paid_qists,
+          "Har Qist": i.qist_amount,
+          "Status": i.status,
+        });
+      }
+      await downloadExcel("Qist-Report", rows);
+    } finally { setExporting(false); }
+  }
+
   const totalBaqi = list.filter((i) => i.status === "active").reduce((a, i) => a + i.remaining, 0);
   const todayDue = list.filter((i) => i.status === "active" && i.next_due_date === today).length;
   const late = list.filter((i) => i.status === "active" && i.next_due_date && i.next_due_date < today).length;
@@ -258,7 +301,10 @@ async function load() {
           <h1 className="text-2xl font-black">📅 Qist / Installment — {SHOP.name}</h1>
           <p className="text-xs text-slate-500 mt-1">Total Baqi: Rs {totalBaqi.toLocaleString()} • Aaj Due: {todayDue} • Late: {late} • Total {list.length}</p>
         </div>
-        <button onClick={() => setShowForm(!showForm)} className="bg-amber-500 hover:bg-amber-600 text-white px-5 py-2.5 rounded-xl font-bold text-sm">{showForm ? "✕ Band Karo" : "➕ Nayi Qist Sale"}</button>
+        <div className="flex gap-2 shrink-0">
+          <button onClick={() => void exportQist()} disabled={exporting} className="bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">{exporting ? "⏳ Saving..." : "📥 Excel"}</button>
+          <button onClick={() => setShowForm(!showForm)} className="bg-amber-500 hover:bg-amber-600 text-white px-5 py-2.5 rounded-xl font-bold text-sm">{showForm ? "✕ Band Karo" : "➕ Nayi Qist Sale"}</button>
+        </div>
       </div>
 
       {showForm && (
@@ -357,7 +403,6 @@ async function load() {
                   {(reasonVal === "other" || reasonVal === "accessories") && (
                     <input value={payDetail[i.id] || ""} onChange={(e) => setPayDetail((m) => ({ ...m, [i.id]: e.target.value }))} placeholder={reasonVal === "accessories" ? "🎧 Kya tha? e.g. Charger, Cover" : "📝 Detail likho — e.g. Charger ka paisa"} className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" />
                   )}
-                  {/* ✅ NAYA — Qist Phone Return */}
                   <button onClick={() => doReturnQist(i)} className="w-full bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 py-2.5 rounded-xl font-bold text-sm">↩️ Phone Return Karo — Stock Wapis Aayega</button>
                 </div>
               )}
@@ -389,7 +434,6 @@ async function load() {
           </div>
         </div>
       )}
-
       {pendingPay && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
           <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
@@ -403,7 +447,6 @@ async function load() {
           </div>
         </div>
       )}
-
       {pendingDelete && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
           <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
@@ -417,8 +460,6 @@ async function load() {
           </div>
         </div>
       )}
-
-      {/* ✅ NAYA — Qist Return Confirm Popup */}
       {pendingReturn && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
           <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">

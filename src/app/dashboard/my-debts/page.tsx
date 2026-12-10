@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { getDb, addMyDebt, addMoreToMyDebt, payMyDebt, updateMyDebt, deleteMyDebt, deleteDebtPayment, updateDebtPayment, SHOP, WUSOOL_REASONS, wusoolReasonLabel, type MyDebt } from "@/lib/db";
+import { getDb, addMyDebt, addMoreToMyDebt, payMyDebt, updateMyDebt, updateMyDebtPerson, deleteMyDebt, deleteDebtPayment, updateDebtPayment, SHOP, WUSOOL_REASONS, wusoolReasonLabel, type MyDebt } from "@/lib/db";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -19,20 +19,19 @@ function waNumber(phone?: string): string {
   return p;
 }
 function excelPhone(p?: string) {
-  return (p || "").replace(/\D/g, ""); // Bas saaf number, HTML wala mso-number-format Text bana dega
+  return (p || "").replace(/\D/g, "");
 }
 function excelDate(d?: string) {
-  return (d || "").slice(0, 10); // 2026-12-08
+  return (d || "").slice(0, 10);
 }
+function cleanReason(s: string) { return (s || "").replace(/[^\x00-\x7F]/g, "").replace(/\s+/g, " ").trim(); }
 function paymentLabel(note: string): { text: string; isAurLiya: boolean } {
   if ((note || "").startsWith("AUR_LIYA:")) return { text: note.replace("AUR_LIYA:", "").trim() || "Qarz barhaya", isAurLiya: true };
-  return { text: note === "Payment diya" ? "📒 Purana - Reason nahi likha tha" : note, isAurLiya: false };
+  return { text: note === "Payment diya" ? "📒 Reason nahi likha tha" : note, isAurLiya: false };
 }
-// ✅ Asli Excel — width + wrap ke saath, kuch kate ga nahi
 async function downloadExcel(filename: string, rows: Record<string, string | number>[]) {
   if (rows.length === 0) return alert("Export ke liye koi data nahi hai");
   const headers = Object.keys(rows[0]);
-  // ✅ Column widths — Excel khulte hi sahi dikhega
   const widths: Record<string, number> = {
     "Naam": 150, "Phone": 140, "CNIC": 140, "Date": 115,
     "Type": 130, "Reason / Wajah": 280, "Amount": 110,
@@ -44,7 +43,6 @@ async function downloadExcel(filename: string, rows: Record<string, string | num
   const head = headers.map((h) => `<th style="background:#0f172a;color:#fff;font-weight:bold;padding:6px;border:1px solid #999;text-align:left;">${esc(h)}</th>`).join("");
   const body = rows.map((r) => `<tr>${headers.map((h) => {
     const isText = h === "Phone" || h === "CNIC" || h === "Date";
-    // ✅ Phone / Date ko Text force karo — 7.66E+08 aur ####### nahi aayega
     return `<td style="padding:6px;border:1px solid #ccc;${isText ? "mso-number-format:\\@;" : ""}">${esc(r[h])}</td>`;
   }).join("")}</tr>`).join("");
   const html = `<html><head><meta charset="utf-8"></head><body><table><colgroup>${cols}</colgroup><tr>${head}</tr>${body}</table></body></html>`;
@@ -87,13 +85,17 @@ export default function MyDebtsPage() {
   const [pendingPay, setPendingPay] = useState<{ d: MyDebt; amt: number; note: string; label: string } | null>(null);
   const [paying, setPaying] = useState(false);
   const [moreAmt, setMoreAmt] = useState<Record<number, string>>({});
-  // ✅ NAYA — Aur Liya Reason = Manual, user khud likhega
   const [moreReasonDetail, setMoreReasonDetail] = useState<Record<number, string>>({});
   const [addingMore, setAddingMore] = useState<number | null>(null);
   const [editingDebt, setEditingDebt] = useState<number | null>(null);
   const [editDebtAmount, setEditDebtAmount] = useState("");
   const [editDebtReason, setEditDebtReason] = useState("");
   const [savingDebtEdit, setSavingDebtEdit] = useState(false);
+  // ✅ NAYA — Naam / Phone Edit
+  const [editingPerson, setEditingPerson] = useState<number | null>(null);
+  const [editPersonName, setEditPersonName] = useState("");
+  const [editPersonPhone, setEditPersonPhone] = useState("");
+  const [savingPersonEdit, setSavingPersonEdit] = useState(false);
   const [pendingDeleteDebt, setPendingDeleteDebt] = useState<{ id: number; name: string; amount: number } | null>(null);
   const [deletingDebt, setDeletingDebt] = useState(false);
   const [editingPayment, setEditingPayment] = useState<number | null>(null);
@@ -120,24 +122,22 @@ export default function MyDebtsPage() {
     return d.person_name.toLowerCase().includes(q) || d.reason.toLowerCase().includes(q) || (d.phone || "").includes(q);
   });
 
-  // ✅ FIXED — Excel — same columns har row me, Status me amount nahi
   async function exportDebts() {
     if (exporting) return;
     setExporting(true);
     try {
       const rows: Record<string, string | number>[] = [];
       for (const d of filtered) {
-        rows.push({ "Naam": d.person_name, "Phone": excelPhone(d.phone), "Date": excelDate(d.due_date), "Type": "Qarz Summary", "Reason / Wajah": d.reason, "Amount": d.total_amount, "De Diya": d.paid_amount, "Baqi Dena Hai": d.remaining, "Status": d.status });
+        rows.push({ "Naam": d.person_name, "Phone": excelPhone(d.phone), "Date": excelDate(d.due_date), "Type": "Qarz Summary", "Reason / Wajah": cleanReason(d.reason), "Amount": d.total_amount, "De Diya": d.paid_amount, "Baqi Dena Hai": d.remaining, "Status": d.status });
         for (const p of d.payments) {
           const lbl = paymentLabel(p.note);
-          rows.push({ "Naam": d.person_name, "Phone": excelPhone(d.phone), "Date": excelDate(p.created_at), "Type": lbl.isAurLiya ? "Aur Liya" : "Payment Diya", "Reason / Wajah": lbl.text, "Amount": p.amount, "De Diya": d.paid_amount, "Baqi Dena Hai": d.remaining, "Status": d.status });
+          rows.push({ "Naam": d.person_name, "Phone": excelPhone(d.phone), "Date": excelDate(p.created_at), "Type": lbl.isAurLiya ? "Aur Liya" : "Payment Diya", "Reason / Wajah": cleanReason(lbl.text), "Amount": p.amount, "De Diya": d.paid_amount, "Baqi Dena Hai": d.remaining, "Status": d.status });
         }
       }
       await downloadExcel("Mera-Qarz-Report", rows);
     } finally { setExporting(false); }
   }
 
-  // ✅ FIXED — Aur Liya — Reason manual, auto nahi
   async function doAddMore(d: MyDebt) {
     if (addingMore !== null) return;
     const amt = Number(moreAmt[d.id] || 0);
@@ -208,6 +208,14 @@ export default function MyDebtsPage() {
     try { await updateMyDebt(id, Number(editDebtAmount), editDebtReason); setEditingDebt(null); alert("✅ Qarz Edit ho gaya"); void load(); }
     catch (e) { alert("Fail: " + String(e)); }
     finally { setSavingDebtEdit(false); }
+  }
+  async function doSavePersonEdit(id: number) {
+    if (savingPersonEdit) return;
+    if (!editPersonName.trim()) return alert("Naam likho");
+    setSavingPersonEdit(true);
+    try { await updateMyDebtPerson(id, editPersonName, editPersonPhone); setEditingPerson(null); alert("✅ Naam / Phone Edit ho gaya — Baqi hisaab same rahega"); void load(); }
+    catch (e) { alert("Fail: " + String(e)); }
+    finally { setSavingPersonEdit(false); }
   }
   function doDeleteDebt(d: MyDebt) {
     if (d.paid_amount > 0) return alert("⛔ Pehle iski Payment entries delete karo, phir Qarz delete hoga");
@@ -284,10 +292,21 @@ export default function MyDebtsPage() {
                 <p className="text-xs text-slate-500 mt-0.5">{d.reason}{d.phone ? ` • ${d.phone}` : ""}{d.due_date ? ` • Due: ${d.due_date}` : ""}</p>
                 <p className="text-xs mt-1">Total Rs {d.total_amount.toLocaleString()} • Diya Rs {d.paid_amount.toLocaleString()} • <span className="text-red-600 font-bold">Baqi Rs {d.remaining.toLocaleString()}</span></p>
               </div>
-              <span className={`px-3 py-1.5 rounded-full text-xs font-bold shrink-0 ${d.status === "clear" ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700"}`}>{d.status === "clear" ? "✅ Clear" : "💸 Dena Hai"}</span>
+              <div className="flex gap-2 items-center shrink-0" onClick={(e) => e.stopPropagation()}>
+                <button onClick={() => { setEditingPerson(d.id); setEditPersonName(d.person_name); setEditPersonPhone(d.phone || ""); setExpanded(d.id); }} className="bg-white border px-3 py-1.5 rounded-full text-xs font-bold">✏️ Edit</button>
+                <span className={`px-3 py-1.5 rounded-full text-xs font-bold ${d.status === "clear" ? "bg-emerald-100 text-emerald-700" : "bg-red-100 text-red-700"}`}>{d.status === "clear" ? "✅ Clear" : "💸 Dena Hai"}</span>
+              </div>
             </div>
             {expanded === d.id && (
               <div className="px-5 pb-4 border-t pt-3">
+                {editingPerson === d.id && (
+                  <div className="bg-slate-50 border rounded-xl p-3 mb-3 space-y-2">
+                    <p className="font-black text-sm">✏️ Naam / Phone Edit Karo — Baqi hisaab same rahega</p>
+                    <input value={editPersonName} onChange={(e) => setEditPersonName(e.target.value)} placeholder="👤 Naam" className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" />
+                    <input value={editPersonPhone} onChange={(e) => setEditPersonPhone(e.target.value)} placeholder="📞 Phone — e.g. 03028338389" className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" />
+                    <div className="flex gap-2"><button onClick={() => setEditingPerson(null)} className="flex-1 bg-white border py-2.5 rounded-xl font-bold text-sm">Cancel</button><button onClick={() => void doSavePersonEdit(d.id)} disabled={savingPersonEdit} className="flex-1 bg-blue-600 text-white py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">{savingPersonEdit ? "..." : "✅ Save"}</button></div>
+                  </div>
+                )}
                 <div className="flex gap-2 mb-3">
                   <button onClick={() => { setEditingDebt(d.id); setEditDebtAmount(String(d.total_amount)); setEditDebtReason(d.reason); }} className="bg-white border px-3 py-1.5 rounded-lg text-xs font-bold">✏️ Qarz Edit Karo</button>
                   <button onClick={() => doDeleteDebt(d)} className="bg-white border border-red-200 text-red-600 px-3 py-1.5 rounded-lg text-xs font-bold">🗑️ Qarz Delete Karo</button>
