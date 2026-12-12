@@ -767,11 +767,20 @@ export async function addMyDebt(args: { personName: string; phone?: string; type
     const db = await getDb();
     if (!args.personName.trim()) throw new Error("Naam likho - kisko dena hai?");
     if (!args.totalAmount || args.totalAmount <= 0) throw new Error("Kitna dena hai?");
+    const createdAt = nowLocal();
     const res = await db.execute(
       "INSERT INTO my_debts (person_name, phone, type, reason, total_amount, paid_amount, remaining, due_date, status, created_at) VALUES ($1,$2,$3,$4,$5,0,$5,$6,'pending',$7)",
-      [args.personName.trim(), normalizePhone(args.phone || ""), args.type || "supplier", args.reason, args.totalAmount, args.dueDate || "", nowLocal()]
+      [args.personName.trim(), normalizePhone(args.phone || ""), args.type || "supplier", args.reason, args.totalAmount, args.dueDate || "", createdAt]
     );
-    return Number(res.lastInsertId ?? 0);
+    const newId = Number(res.lastInsertId ?? 0);
+    if (!newId) throw new Error("Qarz save nahi hua");
+
+    // ✅ NAYA — Pehla Qarz bhi History me jayega, taake 10,000 + 20,000 dono dikhen
+    await db.execute(
+      "INSERT INTO debt_payments (debt_id, amount, note, created_at) VALUES ($1,$2,$3,$4)",
+      [newId, args.totalAmount, `AUR_LIYA:${args.reason}`, createdAt]
+    );
+    return newId;
   });
 }
 
@@ -971,7 +980,7 @@ if (args.saleType === "udhar" && args.customerId) {
     [args.customerId, refund, `Return Sale #${args.saleId} - ${args.productName} x${args.qty}`, nowLocal()]
   );
 }
-    // ✅ NAYA — Qist Sale Return: Installment + Khata dono kam karo
+    // ✅ NAYA — Qist Sale Return: Installment + Khata dono kam karo + paid_qists dobara nikalo
 if (args.saleType === "qist" && args.customerId) {
   const insts = await db.select<Installment[]>(
     "SELECT * FROM installments WHERE customer_id=$1 AND status='active' ORDER BY id DESC LIMIT 1",
@@ -980,9 +989,12 @@ if (args.saleType === "qist" && args.customerId) {
   const inst = insts[0];
   if (inst) {
     const newRemaining = Math.max(0, inst.remaining - refund);
+    // ✅ Return ka matlab — Qist ka utna hissa clear ho gaya
+    const paidTowards = Math.max(0, (inst.total_price - inst.advance) - newRemaining);
+    const newPaidQists = Math.min(inst.total_qists, Math.floor(paidTowards / (inst.qist_amount || 1)));
     await db.execute(
-      "UPDATE installments SET remaining=$1, status=$2 WHERE id=$3",
-      [newRemaining, newRemaining <= 0 ? "clear" : "active", inst.id]
+      "UPDATE installments SET remaining=$1, paid_qists=$2, status=$3 WHERE id=$4",
+      [newRemaining, newPaidQists, newRemaining <= 0 ? "clear" : "active", inst.id]
     );
   }
   await db.execute("UPDATE customers SET total_udhar = MAX(0, total_udhar - $1) WHERE id=$2", [refund, args.customerId]);
@@ -1019,26 +1031,38 @@ export async function addKhataPayment(customerId: number, amount: number, reason
     if (!reason) throw new Error("Reason select karo - Phone / Accessories / Udhar Khata / Other");
 
     // ✅ Cash ka Baqi — sirf Cash wali entries se, Total se nahi
-      let cashBaqi = 0;
-      let khataBaqi = 0; // ✅ NAYA — Bahar declare kiya, taake return pe bhi kaam aaye
+    let cashBaqi = 0;
+    let khataBaqi = 0;
 
-      if (reason === "cash_udhar") {
-        const sums = await db.select<{ udhar: number; paid: number }[]>(
-          "SELECT COALESCE(SUM(CASE WHEN type='udhar' THEN amount ELSE 0 END),0) as udhar, COALESCE(SUM(CASE WHEN type='paid' THEN amount ELSE 0 END),0) as paid FROM khata WHERE customer_id=$1 AND reason='cash_udhar'",
-          [customerId]
-        );
-        cashBaqi = Math.max(0, (sums[0]?.udhar || 0) - (sums[0]?.paid || 0));
-        if (amount > cashBaqi) throw new Error(`Cash Baqi sirf Rs ${cashBaqi} hai`);
-      } else {
-        // ✅ Khata Baqi = Total - Cash Baqi — Cash ko nikaal do
-        const cashSums = await db.select<{ udhar: number; paid: number }[]>(
-          "SELECT COALESCE(SUM(CASE WHEN type='udhar' THEN amount ELSE 0 END),0) as udhar, COALESCE(SUM(CASE WHEN type='paid' THEN amount ELSE 0 END),0) as paid FROM khata WHERE customer_id=$1 AND reason='cash_udhar'",
-          [customerId]
-        );
-        const cashBaqiForKhata = Math.max(0, (cashSums[0]?.udhar || 0) - (cashSums[0]?.paid || 0));
-        khataBaqi = Math.max(0, realUdhar - cashBaqiForKhata); // ✅ Ab sirf value de rahe hain, const nahi
-        if (amount > khataBaqi) throw new Error(`Khata Baqi sirf Rs ${khataBaqi} hai`);
-      }
+    if (reason === "cash_udhar") {
+      const sums = await db.select<{ udhar: number; paid: number }[]>(
+        "SELECT COALESCE(SUM(CASE WHEN type='udhar' THEN amount ELSE 0 END),0) as udhar, COALESCE(SUM(CASE WHEN type='paid' THEN amount ELSE 0 END),0) as paid FROM khata WHERE customer_id=$1 AND reason='cash_udhar'",
+        [customerId]
+      );
+      cashBaqi = Math.max(0, (sums[0]?.udhar || 0) - (sums[0]?.paid || 0));
+      if (amount > cashBaqi) throw new Error(`Cash Baqi sirf Rs ${cashBaqi} hai`);
+    } else {
+      // ✅ NAYA — Qist ka Baqi alag karo, warna Accessories ka paisa Qist me ghus jayega
+      const qistRows = await db.select<{ t: number }[]>(
+        "SELECT COALESCE(SUM(remaining),0) as t FROM installments WHERE customer_id=$1 AND status='active'",
+        [customerId]
+      );
+      const qistBaqi = qistRows[0]?.t ?? 0;
+
+      const cashSums = await db.select<{ udhar: number; paid: number }[]>(
+        "SELECT COALESCE(SUM(CASE WHEN type='udhar' THEN amount ELSE 0 END),0) as udhar, COALESCE(SUM(CASE WHEN type='paid' THEN amount ELSE 0 END),0) as paid FROM khata WHERE customer_id=$1 AND reason='cash_udhar'",
+        [customerId]
+      );
+      const cashBaqiForKhata = Math.max(0, (cashSums[0]?.udhar || 0) - (cashSums[0]?.paid || 0));
+
+      // ✅ Phone ke liye poora Baqi allowed hai (Qist + Khata)
+      // Baaki sab ke liye sirf Khata wala Baqi — Qist is me nahi
+      khataBaqi = reason === "phone"
+        ? Math.max(0, realUdhar - cashBaqiForKhata)
+        : Math.max(0, realUdhar - cashBaqiForKhata - qistBaqi);
+
+      if (amount > khataBaqi) throw new Error(`Khata Baqi sirf Rs ${khataBaqi} hai`);
+    }
 
     // 1. Khata wala hisaab — ab Reason ke saath
     const note = reasonDetail ? `Payment Received - ${reasonDetail}` : "Payment Received";
@@ -1159,24 +1183,25 @@ export async function deleteKhataEntry(entryId: number): Promise<void> {
     const rows = await db.select<KhataEntry[]>("SELECT * FROM khata WHERE id=$1", [entryId]);
     const e = rows[0];
     if (!e) throw new Error("Entry nahi mili");
-    // ✅ FIX — Sirf Cash Udhar ka Diya delete / edit ho sakta hai, baqi Udhar lock rahega
     if (e.type === "udhar" && e.reason !== "cash_udhar") throw new Error("Udhar wali entry Edit / Delete nahi hogi — sirf Wusool wali hogi");
     if (e.note?.startsWith("Qist ") || e.note?.startsWith("Advance") || e.note?.startsWith("Return")) throw new Error("Ye Qist / Advance / Return ki entry hai — is ko Khata se Edit / Delete nahi kar sakte");
-    // ✅ NAYA — Agar ye Phone Wusool tha jo Qist me bhi gaya tha, to Qist wapis barhao
     if (e.reason === "phone" && e.type === "paid") {
       const insts = await db.select<Installment[]>(
-        "SELECT * FROM installments WHERE customer_id=$1 AND (status='active' OR status='clear') ORDER BY id ASC LIMIT 1",
+        "SELECT * FROM installments WHERE customer_id=$1 AND (status='active' OR status='clear') ORDER BY id DESC LIMIT 1",
         [e.customer_id]
       );
       if (insts[0]) {
+        const inst = insts[0];
+        const newRemaining = inst.remaining + e.amount;
+        const paidTowards = Math.max(0, (inst.total_price - inst.advance) - newRemaining);
+        const newPaidQists = Math.min(inst.total_qists, Math.floor(paidTowards / (inst.qist_amount || 1)));
         await db.execute(
-          "UPDATE installments SET remaining = remaining + $1, status='active' WHERE id=$2",
-          [e.amount, insts[0].id]
+          "UPDATE installments SET remaining=$1, paid_qists=$2, status='active' WHERE id=$3",
+          [newRemaining, newPaidQists, inst.id]
         );
       }
     }
     await db.execute("DELETE FROM khata WHERE id=$1", [entryId]);
-    // ✅ Baqi hisaab dobara — Udhar - Paid
     const sums = await db.select<{ udhar: number; paid: number }[]>(
       "SELECT COALESCE(SUM(CASE WHEN type='udhar' THEN amount ELSE 0 END),0) as udhar, COALESCE(SUM(CASE WHEN type='paid' THEN amount ELSE 0 END),0) as paid FROM khata WHERE customer_id=$1",
       [e.customer_id]
@@ -1192,20 +1217,22 @@ export async function updateKhataEntry(entryId: number, amount: number, note: st
     const rows = await db.select<KhataEntry[]>("SELECT * FROM khata WHERE id=$1", [entryId]);
     const e = rows[0];
     if (!e) throw new Error("Entry nahi mili");
-    // ✅ FIX — Sirf Cash Udhar ka Diya edit ho sakta hai
     if (e.type === "udhar" && e.reason !== "cash_udhar") throw new Error("Udhar wali entry Edit / Delete nahi hogi — sirf Wusool wali hogi");
     if (e.note?.startsWith("Qist ") || e.note?.startsWith("Advance") || e.note?.startsWith("Return")) throw new Error("Ye Qist / Advance / Return ki entry hai — is ko Khata se Edit / Delete nahi kar sakte");
-    // ✅ NAYA — Purana Wusool wapis, naya Wusool minus — Qist ke liye
     if (e.reason === "phone" && e.type === "paid") {
       const insts = await db.select<Installment[]>(
-        "SELECT * FROM installments WHERE customer_id=$1 AND (status='active' OR status='clear') ORDER BY id ASC LIMIT 1",
+        "SELECT * FROM installments WHERE customer_id=$1 AND (status='active' OR status='clear') ORDER BY id DESC LIMIT 1",
         [e.customer_id]
       );
       if (insts[0]) {
+        const inst = insts[0];
         const diff = amount - e.amount;
+        const newRemaining = Math.max(0, inst.remaining - diff);
+        const paidTowards = Math.max(0, (inst.total_price - inst.advance) - newRemaining);
+        const newPaidQists = Math.min(inst.total_qists, Math.floor(paidTowards / (inst.qist_amount || 1)));
         await db.execute(
-          "UPDATE installments SET remaining = MAX(0, remaining - $1), status='active' WHERE id=$2",
-          [diff, insts[0].id]
+          "UPDATE installments SET remaining=$1, paid_qists=$2, status=$3 WHERE id=$4",
+          [newRemaining, newPaidQists, newRemaining <= 0 ? "clear" : "active", inst.id]
         );
       }
     }
@@ -1228,8 +1255,27 @@ export async function updateMyDebt(debtId: number, totalAmount: number, reason: 
     if (totalAmount <= 0) throw new Error("Sahi amount likho");
     if (totalAmount < d.paid_amount) throw new Error(`Itna kam nahi — Rs ${d.paid_amount} de chuke ho`);
     const newRemaining = totalAmount - d.paid_amount;
+    const diff = totalAmount - d.total_amount;
+
     await db.execute("UPDATE my_debts SET total_amount=$1, remaining=$2, reason=$3, status=$4 WHERE id=$5",
       [totalAmount, newRemaining, reason, newRemaining <= 0 ? "clear" : "pending", debtId]);
+
+    // ✅ NAYA — Pehli AUR_LIYA entry bhi utni hi badlo, taake History = Total rahe
+    // Purane Qarz (Javad jaisa) jisme pehli entry nahi hai, usko chhero mat —
+    // uska pehlaQarz page wale hisaab se khud nikal jayega
+    if (diff !== 0) {
+      const first = await db.select<{ id: number; amount: number }[]>(
+        "SELECT id, amount FROM debt_payments WHERE debt_id=$1 AND note LIKE 'AUR_LIYA:%' ORDER BY id ASC LIMIT 1",
+        [debtId]
+      );
+      if (first.length > 0) {
+        const newFirstAmount = Math.max(0, first[0].amount + diff);
+        await db.execute(
+          "UPDATE debt_payments SET amount=$1, note=$2 WHERE id=$3",
+          [newFirstAmount, `AUR_LIYA:${reason}`, first[0].id]
+        );
+      }
+    }
   });
 }
 
@@ -1277,7 +1323,8 @@ export async function updateDebtPayment(paymentId: number, amount: number, note:
     // ✅ AUR_LIYA wali entry hai to paid ko haath mat lagao
     if ((p.note || "").startsWith("AUR_LIYA:")) {
       const diff = amount - p.amount;
-      await db.execute("UPDATE debt_payments SET amount=$1, note=$2 WHERE id=$3", [amount, `AUR_LIYA:${note}`, paymentId]);
+      const cleanNote = note.replace(/^AUR_LIYA:/, "");
+      await db.execute("UPDATE debt_payments SET amount=$1, note=$2 WHERE id=$3", [amount, `AUR_LIYA:${cleanNote}`, paymentId]);
       await db.execute("UPDATE my_debts SET total_amount = MAX(0, total_amount + $1), remaining = MAX(0, remaining + $1), status='pending' WHERE id=$2", [diff, p.debt_id]);
       return;
     }

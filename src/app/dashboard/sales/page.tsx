@@ -171,7 +171,11 @@ function SalesPageInner() {
     const results = await searchProductsFast(q, 20);
     const db = await getDb();
     const byBarcode = await db.select<Product[]>("SELECT * FROM products WHERE REPLACE(UPPER(TRIM(barcode)), '-', '') = $1 LIMIT 5", [normalizeBarcode(q)]);
-    const combined = [...byBarcode, ...results.filter((r) => !byBarcode.some((b) => b.id === r.id))];
+    // ✅ FIX — Barcode na mile to IMEI / IMEI2 me bhi dhoondo
+    const byImei = /^\d{14,15}$/.test(q)
+      ? await db.select<Product[]>("SELECT * FROM products WHERE imei = $1 OR imei2 = $1 LIMIT 5", [q])
+      : [];
+    const combined = [...byBarcode, ...byImei, ...results.filter((r) => ![...byBarcode, ...byImei].some((b) => b.id === r.id))];
     const exact = findByBarcode(q, combined);
     if (isBarcode && exact) {
       if (exact.stock <= 0) return alert(`⛔ ${exact.name} Out of Stock hai`);

@@ -129,30 +129,31 @@ export default function CashUdharPage() {
   const filtered = !q ? list : list.filter((c) => c.name.toLowerCase().includes(q) || (c.phone || "").includes(q) || (c.cnic || "").includes(q));
 
   async function exportCashUdhar() {
-    if (exporting) return;
-    setExporting(true);
-    try {
-      const rows: Record<string, string | number>[] = [];
-      for (const c of filtered) {
-        for (const k of c.entries) {
-          const isAur = (k.note || "").includes("Aur Diya");
-          rows.push({
-            "Naam": c.name,
-            "Phone": excelPhone(c.phone),
-            "CNIC": excelPhone(c.cnic),
-            "Date": excelDate(k.created_at),
-            "Type": k.type === "udhar" ? (isAur ? "Aur Diya" : "Cash Diya") : "Cash Wusool",
-            "Reason / Wajah": cleanReason(k.note || ""),
-            "Amount": k.amount,
-            "Total Diya": c.given,
-            "Total Wusool": c.wusool,
-            "Cash Baqi": c.baqi,
-          });
-        }
+  if (exporting) return;
+  setExporting(true);
+  try {
+    const rows: Record<string, string | number>[] = [];
+    for (const c of filtered) {
+      // ✅ FIX — Jo period screen pe hai, wahi Excel me jayega
+      for (const k of c.entries.filter((e) => inPeriod(e.created_at))) {
+        const isAur = (k.note || "").includes("Aur Diya");
+        rows.push({
+          "Naam": c.name,
+          "Phone": excelPhone(c.phone),
+          "CNIC": excelPhone(c.cnic),
+          "Date": excelDate(k.created_at),
+          "Type": k.type === "udhar" ? (isAur ? "Aur Diya" : "Cash Diya") : "Cash Wusool",
+          "Reason / Wajah": cleanReason(k.note || ""),
+          "Amount": k.amount,
+          "Total Diya": c.given,
+          "Total Wusool": c.wusool,
+          "Cash Baqi": c.baqi,
+        });
       }
-      await downloadExcel("Cash-Udhar-Report", rows);
-    } finally { setExporting(false); }
-  }
+    }
+    await downloadExcel("Cash-Udhar-Report", rows);
+  } finally { setExporting(false); }
+}
 
   async function doAddMore(c: CashCust) {
     if (addingMore !== null) return;

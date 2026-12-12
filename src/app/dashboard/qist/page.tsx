@@ -1,6 +1,6 @@
 "use client";
 import { useEffect, useState } from "react";
-import { getDb, createQistSale, payQist, deleteInstallment, processReturn, SHOP, WUSOOL_REASONS, wusoolReasonLabel, type Installment, type Product, type Sale, type SaleItem } from "@/lib/db";
+import { getDb, createQistSale, payQist, deleteInstallment, processReturn, SHOP, type Installment, type Product, type Sale, type SaleItem } from "@/lib/db";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
 
@@ -19,7 +19,6 @@ function waNumber(phone?: string): string {
   if (p.length === 10) return "92" + p;
   return p;
 }
-// ✅ Excel helpers — same jaisa Khata / Qarz page me hai
 function excelPhone(p?: string) { return (p || "").replace(/\D/g, ""); }
 function excelDate(d?: string) { return (d || "").slice(0, 10); }
 function cleanReason(s: string) { return (s || "").replace(/[^\x00-\x7F]/g, "").replace(/\s+/g, " ").trim(); }
@@ -75,7 +74,6 @@ export default function QistPage() {
   const [showForm, setShowForm] = useState(false);
   const [saving, setSaving] = useState(false);
   const [payAmt, setPayAmt] = useState<Record<number, string>>({});
-  const [payReason, setPayReason] = useState<Record<number, string>>({});
   const [payDetail, setPayDetail] = useState<Record<number, string>>({});
   const [exporting, setExporting] = useState(false);
   const [stockList, setStockList] = useState<Product[]>([]);
@@ -94,7 +92,7 @@ export default function QistPage() {
   const [qistAmount, setQistAmount] = useState("");
   const [totalQists, setTotalQists] = useState("5");
   const [pendingSave, setPendingSave] = useState(false);
-  const [pendingPay, setPendingPay] = useState<{ inst: Installment; amt: number; reason: string; detail: string; label: string } | null>(null);
+  const [pendingPay, setPendingPay] = useState<{ inst: Installment; amt: number; detail: string } | null>(null);
   const [paying, setPaying] = useState(false);
   const [pendingDelete, setPendingDelete] = useState<Installment | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -168,23 +166,21 @@ async function load() {
     const amt = Number(payAmt[inst.id] || inst.qist_amount || 0);
     if (!amt || amt <= 0) return alert("Qist amount likho");
     if (amt > inst.remaining) return alert(`Baqi sirf Rs ${inst.remaining} hai`);
-    const reason = (payReason[inst.id] || "phone").trim() || "phone";
+    // ✅ FIX — Qist page pe reason hamesha phone hai
+    // Accessories / Purana ka paisa Khata page se lena hai, yahan se nahi
+    // warna payQist Qist kaat dega chahe reason kuch bhi ho
     const detail = (payDetail[inst.id] || "").trim();
-    if (reason === "other" && !detail) return alert("Other me detail likho — e.g. Charger ka paisa");
-    if (reason === "accessories" && !detail) return alert("Accessories me detail likho — Kya tha? e.g. Charger, Cover");
-    if (reason === "cash_udhar") return alert("💸 Cash Udhar ka Wusool yahan se nahi hoga — Cash Udhar wale page se karo.");
-    setPendingPay({ inst, amt, reason, detail, label: wusoolReasonLabel(reason) });
+    setPendingPay({ inst, amt, detail });
   }
   async function doConfirmPayQist() {
     if (!pendingPay || paying) return;
-    const { inst, amt, reason, detail, label } = pendingPay;
+    const { inst, amt, detail } = pendingPay;
     setPaying(true);
     try {
-      await payQist(inst.id, amt, reason, detail);
-      alert(`✅ Qist Rs ${amt} wusool ho gayi — ${label}`);
+      await payQist(inst.id, amt, "phone", detail);
+      alert(`✅ Qist Rs ${amt} wusool ho gayi — 📱 Phone - Qist / Udhar`);
       setPendingPay(null);
       setPayAmt((m) => ({ ...m, [inst.id]: "" }));
-      setPayReason((m) => ({ ...m, [inst.id]: "" }));
       setPayDetail((m) => ({ ...m, [inst.id]: "" }));
       void load();
     } catch (e) { alert("Qist fail: " + String(e)); }
@@ -260,7 +256,6 @@ async function load() {
     return i.customer_name.toLowerCase().includes(q) || norm(i.customer_name).includes(qNorm) || i.phone_model.toLowerCase().includes(q) || norm(i.phone_model).includes(qNorm) || (i.imei || "").toLowerCase().includes(q) || (i.imei2 || "").toLowerCase().includes(q);
   });
 
-  // ✅ NAYA — Qist Excel — filtered list hi jayegi
   async function exportQist() {
     if (exporting) return;
     setExporting(true);
@@ -272,7 +267,7 @@ async function load() {
           "Phone": excelPhone(i.phone),
           "Model": cleanReason(i.phone_model),
           "IMEI": imeiLabel(i.imei, i.imei2),
-          "Date": excelDate(i.next_due_date),
+          "Date": excelDate(i.created_at),
           "Type": "Qist Sale",
           "Reason / Wajah": cleanReason(`Qist ${i.paid_qists}/${i.total_qists} paid`),
           "Amount": i.total_price,
@@ -373,7 +368,6 @@ async function load() {
           const isLate = i.status === "active" && i.next_due_date && i.next_due_date < today;
           const isToday = i.status === "active" && i.next_due_date === today;
           const progress = i.total_price > 0 ? Math.round(((i.total_price - i.remaining) / i.total_price) * 100) : 0;
-          const reasonVal = payReason[i.id] || "phone";
           return (
             <div key={i.id} className="bg-white rounded-2xl border p-4">
               <div className="flex justify-between items-start">
@@ -396,13 +390,8 @@ async function load() {
                     <button onClick={() => doPayQist(i)} className="bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 rounded-xl font-bold text-sm">💰 Qist Wusool</button>
                     <button onClick={() => void shareQistWhatsApp(i)} disabled={!waNumber(i.phone)} className="bg-emerald-600 text-white px-4 py-2.5 rounded-xl font-bold text-sm disabled:opacity-50">💬 WhatsApp</button>
                   </div>
-                  <select value={reasonVal} onChange={(e) => setPayReason((m) => ({ ...m, [i.id]: e.target.value }))} className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm font-bold outline-none">
-                    <option value="">⚠️ Reason Select Karo — Ye paisa kis cheez ka hai?</option>
-                    {WUSOOL_REASONS.filter((r) => r.value !== "cash_udhar").map((r) => (<option key={r.value} value={r.value}>{r.label}</option>))}
-                  </select>
-                  {(reasonVal === "other" || reasonVal === "accessories") && (
-                    <input value={payDetail[i.id] || ""} onChange={(e) => setPayDetail((m) => ({ ...m, [i.id]: e.target.value }))} placeholder={reasonVal === "accessories" ? "🎧 Kya tha? e.g. Charger, Cover" : "📝 Detail likho — e.g. Charger ka paisa"} className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" />
-                  )}
+                  <p className="text-[11px] text-slate-500">📱 Ye paisa Phone Qist ka hai — Accessories ka paisa Khata page se lo.</p>
+                  <input value={payDetail[i.id] || ""} onChange={(e) => setPayDetail((m) => ({ ...m, [i.id]: e.target.value }))} placeholder="📝 Note (optional) — e.g. 2nd Qist cash di" className="w-full bg-white border px-3 py-2.5 rounded-xl text-sm outline-none" />
                   <button onClick={() => doReturnQist(i)} className="w-full bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 py-2.5 rounded-xl font-bold text-sm">↩️ Phone Return Karo — Stock Wapis Aayega</button>
                 </div>
               )}
@@ -439,7 +428,7 @@ async function load() {
           <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
             <p className="text-4xl text-center">💰</p>
             <p className="font-black text-center mt-2 text-lg">{pendingPay.inst.customer_name} ki Qist Rs {pendingPay.amt} wusool karni hai?</p>
-            <p className="text-slate-500 text-sm text-center mt-1">Reason: {pendingPay.label}{pendingPay.detail ? ` - ${pendingPay.detail}` : ""}<br />Phone: {pendingPay.inst.phone_model}<br />Baqi Rs {pendingPay.inst.remaining - pendingPay.amt} reh jayega</p>
+            <p className="text-slate-500 text-sm text-center mt-1">Reason: 📱 Phone - Qist / Udhar{pendingPay.detail ? ` - ${pendingPay.detail}` : ""}<br />Phone: {pendingPay.inst.phone_model}<br />Baqi Rs {pendingPay.inst.remaining - pendingPay.amt} reh jayega</p>
             <div className="flex gap-2 mt-4">
               <button onClick={() => setPendingPay(null)} disabled={paying} className="flex-1 bg-slate-100 py-3 rounded-xl font-bold disabled:opacity-50">❌ Cancel</button>
               <button onClick={() => void doConfirmPayQist()} disabled={paying} className="flex-1 bg-emerald-600 text-white py-3 rounded-xl font-bold disabled:opacity-50">{paying ? "⏳ Saving..." : "✅ Haan, Wusool Karo"}</button>

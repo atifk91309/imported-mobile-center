@@ -4,7 +4,8 @@ import { getDb, addMyDebt, addMoreToMyDebt, payMyDebt, updateMyDebt, updateMyDeb
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { invoke } from "@tauri-apps/api/core";
 
-type DebtWithPayments = MyDebt & { payments: { id: number; amount: number; note: string; created_at: string }[] };
+type DebtPaymentRow = { id: number; amount: number; note: string; created_at: string; isSynthetic?: boolean };
+type DebtWithPayments = MyDebt & { payments: DebtPaymentRow[]; pehlaQarz: number };
 
 function fmtDT(d: string): string {
   const dt = new Date(d);
@@ -91,7 +92,6 @@ export default function MyDebtsPage() {
   const [editDebtAmount, setEditDebtAmount] = useState("");
   const [editDebtReason, setEditDebtReason] = useState("");
   const [savingDebtEdit, setSavingDebtEdit] = useState(false);
-  // ✅ NAYA — Naam / Phone Edit
   const [editingPerson, setEditingPerson] = useState<number | null>(null);
   const [editPersonName, setEditPersonName] = useState("");
   const [editPersonPhone, setEditPersonPhone] = useState("");
@@ -109,8 +109,20 @@ export default function MyDebtsPage() {
   async function load() {
     const db = await getDb();
     const debts = await db.select<MyDebt[]>("SELECT * FROM my_debts ORDER BY status='pending' DESC, due_date ASC, id DESC");
-    const payments = await db.select<{ id: number; debt_id: number; amount: number; note: string; created_at: string }[]>("SELECT * FROM debt_payments ORDER BY id DESC");
-    setList(debts.map((d) => ({ ...d, payments: payments.filter((p) => p.debt_id === d.id) })));
+    // ✅ FIX — ASC, taake History pehle se baad me dikhe, ulta nahi
+    const payments = await db.select<{ id: number; debt_id: number; amount: number; note: string; created_at: string }[]>("SELECT * FROM debt_payments ORDER BY id ASC");
+    setList(debts.map((d) => {
+      const myPays = payments.filter((p) => p.debt_id === d.id);
+      // ✅ FIX — Purane Qarz (Javad) ke liye Pehla Qarz khud nikalo
+      // Naye Qarz me sum(AUR_LIYA) == total hota hai, to pehla = 0
+      // Purane me sum < total hota hai, to farq hi Pehla Qarz hai
+      const sumAurLiya = myPays.filter((p) => (p.note || "").startsWith("AUR_LIYA:")).reduce((a, p) => a + p.amount, 0);
+      const pehlaQarz = Math.max(0, d.total_amount - sumAurLiya);
+      const displayPayments: DebtPaymentRow[] = pehlaQarz > 0
+        ? [{ id: -1, amount: pehlaQarz, note: `AUR_LIYA:${d.reason}`, created_at: d.created_at, isSynthetic: true }, ...myPays]
+        : [...myPays];
+      return { ...d, payments: displayPayments, pehlaQarz };
+    }));
   }
   // eslint-disable-next-line react-hooks/set-state-in-effect
   useEffect(() => { void load(); }, []);
@@ -131,7 +143,9 @@ export default function MyDebtsPage() {
         rows.push({ "Naam": d.person_name, "Phone": excelPhone(d.phone), "Date": excelDate(d.due_date), "Type": "Qarz Summary", "Reason / Wajah": cleanReason(d.reason), "Amount": d.total_amount, "De Diya": d.paid_amount, "Baqi Dena Hai": d.remaining, "Status": d.status });
         for (const p of d.payments) {
           const lbl = paymentLabel(p.note);
-          rows.push({ "Naam": d.person_name, "Phone": excelPhone(d.phone), "Date": excelDate(p.created_at), "Type": lbl.isAurLiya ? "Aur Liya" : "Payment Diya", "Reason / Wajah": cleanReason(lbl.text), "Amount": p.amount, "De Diya": d.paid_amount, "Baqi Dena Hai": d.remaining, "Status": d.status });
+          // ✅ Synthetic wali ko bhi Excel me Pehla Qarz likh kar bhejo
+          const typeLabel = p.isSynthetic ? "Pehla Qarz" : lbl.isAurLiya ? "Aur Liya" : "Payment Diya";
+          rows.push({ "Naam": d.person_name, "Phone": excelPhone(d.phone), "Date": excelDate(p.created_at), "Type": typeLabel, "Reason / Wajah": cleanReason(p.isSynthetic ? `Pehla Qarz - ${d.reason}` : lbl.text), "Amount": p.amount, "De Diya": d.paid_amount, "Baqi Dena Hai": d.remaining, "Status": d.status });
         }
       }
       await downloadExcel("Mera-Qarz-Report", rows);
@@ -326,13 +340,17 @@ export default function MyDebtsPage() {
                       return (
                         <div key={p.id}>
                           <div className={`flex justify-between text-sm rounded-lg px-3 py-2 ${lbl.isAurLiya ? "bg-amber-50" : "bg-emerald-50"}`}>
-                            <span className={`font-bold ${lbl.isAurLiya ? "text-amber-700" : "text-emerald-700"}`}>{lbl.isAurLiya ? `➕ Aur Liya — Rs ${p.amount.toLocaleString()} — ${lbl.text}` : `Rs ${p.amount.toLocaleString()} diya • ${lbl.text}`}</span>
+                            <span className={`font-bold ${lbl.isAurLiya ? "text-amber-700" : "text-emerald-700"}`}>{p.isSynthetic ? `🟡 Pehla Qarz — Rs ${p.amount.toLocaleString()} — ${lbl.text}` : lbl.isAurLiya ? `➕ Aur Liya — Rs ${p.amount.toLocaleString()} — ${lbl.text}` : `Rs ${p.amount.toLocaleString()} diya • ${lbl.text}`}</span>
                             <span className="text-xs text-slate-500 flex items-center gap-1">{fmtDT(p.created_at)}
-                              <button onClick={() => { setEditingPayment(p.id); setEditPayAmount(String(p.amount)); setEditPayNote(lbl.isAurLiya ? p.note.replace("AUR_LIYA:", "") : p.note); }} className="bg-white border px-2 py-0.5 rounded text-[10px] font-bold ml-1">✏️</button>
-                              <button onClick={() => setPendingDeletePayment({ id: p.id, amount: p.amount })} className="bg-white border border-red-200 text-red-600 px-2 py-0.5 rounded text-[10px] font-bold">🗑️</button>
+                              {!p.isSynthetic && (
+                                <>
+                                  <button onClick={() => { setEditingPayment(p.id); setEditPayAmount(String(p.amount)); setEditPayNote(lbl.isAurLiya ? p.note.replace("AUR_LIYA:", "") : p.note); }} className="bg-white border px-2 py-0.5 rounded text-[10px] font-bold ml-1">✏️</button>
+                                  <button onClick={() => setPendingDeletePayment({ id: p.id, amount: p.amount })} className="bg-white border border-red-200 text-red-600 px-2 py-0.5 rounded text-[10px] font-bold">🗑️</button>
+                                </>
+                              )}
                             </span>
                           </div>
-                          {editingPayment === p.id && (
+                          {editingPayment === p.id && !p.isSynthetic && (
                             <div className="flex gap-1 mt-1 bg-white border rounded-lg p-2">
                               <input type="number" value={editPayAmount} onChange={(e) => setEditPayAmount(e.target.value)} className="w-24 bg-slate-50 border px-2 py-1.5 rounded text-xs font-bold outline-none" />
                               <input value={editPayNote} onChange={(e) => setEditPayNote(e.target.value)} placeholder="Note" className="flex-1 bg-slate-50 border px-2 py-1.5 rounded text-xs outline-none" />

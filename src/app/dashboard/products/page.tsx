@@ -26,15 +26,13 @@ export default function ProductsPage() {
   const [editId, setEditId] = useState<number | null>(null);
   const [barcodeNotice, setBarcodeNotice] = useState("");
   const [saving, setSaving] = useState(false);
-  // ✅ NAYA — Tauri me confirm() kaam nahi karta, is liye apna popup:
   const [pendingDelete, setPendingDelete] = useState<{ id: number; name: string } | null>(null);
   const [deleting, setDeleting] = useState(false);
-  // ✅ NAYA — Other dabane pe Nokia / Motorola / OnePlus likhne ke liye:
   const [customCategory, setCustomCategory] = useState("");
-  // ✅ NAYA — History Modal ke liye:
   const [historyProduct, setHistoryProduct] = useState<{ id: number; name: string } | null>(null);
   const PAGE_SIZE = 50;
 
+  // ✅ CHANGE 1 — YAHAN: Dashboard se ?cat=Phones aayega to ye parhega
   useEffect(() => {
     try {
       const b = new URLSearchParams(window.location.search).get("barcode");
@@ -45,6 +43,13 @@ export default function ProductsPage() {
         setBarcodeNotice(`🏷️ Sales se aaya barcode: ${clean} — Ab sirf Naam + Price likho aur Save karo`);
         window.history.replaceState({}, "", window.location.pathname);
         setTimeout(() => document.querySelector<HTMLInputElement>('input[placeholder*="Product Name"]')?.focus(), 300);
+      }
+      // ✅ CHANGE 1 — Ye 4 lines nayi hain
+      const cat = new URLSearchParams(window.location.search).get("cat");
+      if (cat) {
+        setCatFilter(cat);
+        setPage(0);
+        window.history.replaceState({}, "", window.location.pathname);
       }
     } catch { /* ignore */ }
   }, []);
@@ -68,9 +73,14 @@ export default function ProductsPage() {
       where += " AND (name LIKE $1 ESCAPE '\\' OR REPLACE(REPLACE(UPPER(TRIM(barcode)), '-', ''), ' ', '') LIKE $2 ESCAPE '\\' OR category LIKE $3 ESCAPE '\\' OR imei LIKE $4 ESCAPE '\\' OR imei2 LIKE $4 ESCAPE '\\')";
       params.push(like, barcodeLike, like, like);
     }
+    // ✅ CHANGE 2 — YAHAN: Phones ka matlab samjhaya — Accessories ke ilawa sab
     if (cat !== "All") {
-      where += ` AND category = $${params.length + 1}`;
-      params.push(cat);
+      if (cat === "Phones") {
+        where += ` AND LOWER(TRIM(COALESCE(category,''))) != 'accessories'`;
+      } else {
+        where += ` AND category = $${params.length + 1}`;
+        params.push(cat);
+      }
     }
     setList(await db.select<Product[]>(`SELECT * FROM products ${where} ORDER BY id DESC LIMIT ${PAGE_SIZE} OFFSET ${offset}`, params));
     const c = await db.select<{ c: number }[]>(`SELECT COUNT(*) as c FROM products ${where}`, params);
@@ -91,7 +101,6 @@ export default function ProductsPage() {
   function onNameChange(name: string) {
     setForm((f) => ({ ...f, name }));
   }
-  // ✅ NAYA — Other se hat ke koi aur select kiya to custom saaf:
   function onCategoryChange(cat: string) {
     setForm((f) => ({ ...f, category: cat }));
     if (cat !== "Other") setCustomCategory("");
@@ -100,7 +109,6 @@ export default function ProductsPage() {
   async function save() {
     if (saving) return;
     if (!form.name || !form.price) return alert("Name & Price required");
-    // ✅ NAYA — Other hai to custom wali brand use hogi, warna wahi category:
      if (Number(form.price) <= 0) return alert("⛔ Sale Price 0 se zyada likho — 0 wala mobile bikega to nuksaan hoga");
     if (Number(form.cost || 0) < 0) return alert("⛔ Cost minus me nahi ho sakta");
     if (Number(form.stock || 0) < 0) return alert("⛔ Stock minus me nahi ho sakta — 0 likho agar Stock nahi hai");
@@ -154,12 +162,12 @@ export default function ProductsPage() {
       });
       setForm({ name: "", price: "", cost: "", barcode: "", imei: "", imei2: "", stock: "", category: "iPhone", company: "", condition: "Used", warranty_days: "" }); setEditId(null); setBarcodeNotice("");
       setCustomCategory("");
-      setPage(0); // ✅ Page 1 pe wapis — naya product upar dikhega
-      void load(0, search, catFilter); void loadCategories();
+      setPage(0);
+      setCatFilter("All");
+      void load(0, search, "All"); void loadCategories();
     } finally { setSaving(false); }
   }
 
-  // ✅ NAYA — Purana Nokia product Edit karo to Other + Nokia wapis dikhega:
   function edit(p: Product) {
     setEditId(p.id); setBarcodeNotice("");
     const known = DEFAULT_CATEGORIES.includes(p.category || "iPhone");
@@ -174,7 +182,6 @@ export default function ProductsPage() {
     setForm({ name: "", price: "", cost: "", barcode: "", imei: "", imei2: "", stock: "", category: "iPhone", company: "", condition: "Used", warranty_days: "" });
   }
 
-  // ✅ NAYA — del() ab confirm() nahi mangta, sirf popup kholta hai:
   async function del(id: number, name: string) {
     const db = await getDb();
     const used = await db.select<{ c: number }[]>("SELECT COUNT(*) as c FROM sale_items WHERE product_id=$1", [id]);
@@ -184,7 +191,6 @@ export default function ProductsPage() {
     setPendingDelete({ id, name });
   }
 
-  // ✅ NAYA — Asli delete, popup ke YES button se chalega:
   async function doDelete() {
     if (!pendingDelete || deleting) return;
     setDeleting(true);
@@ -199,7 +205,8 @@ export default function ProductsPage() {
   const input = "bg-slate-50 border px-4 py-3 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 w-full text-sm";
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
   const catPill = (active: boolean) => `px-4 py-1.5 rounded-full text-xs font-bold whitespace-nowrap ${active ? "bg-blue-700 text-white" : "bg-white border text-slate-600 hover:bg-slate-100"}`;
-  const filterList = ["All", ...allCategories];
+  // ✅ CHANGE 3 — YAHAN: Phones wala button filter me add kiya
+  const filterList = ["All", "Phones", ...allCategories];
   return (
     <div className="p-7">
       <div className="flex justify-between items-end gap-4">
@@ -243,7 +250,6 @@ export default function ProductsPage() {
           <input className={input} placeholder="Company (optional)" value={form.company} onChange={(e) => setForm({ ...form, company: e.target.value })} />
           <input className={`${input} bg-amber-50`} placeholder="Barcode (scan se) - khaali bhi chhor sakte ho" value={form.barcode} onChange={(e) => setForm({ ...form, barcode: e.target.value })} />
         </div>
-        {/* ✅ NAYA — Other select kiya to ye box khulega: */}
         {form.category === "Other" && (
           <div className="grid grid-cols-5 gap-3 mt-3">
             <input className={`${input} col-span-2 bg-amber-50 font-bold`} placeholder="✍️ Brand likho — e.g. Nokia / Motorola / OnePlus / Sony" value={customCategory} onChange={(e) => setCustomCategory(e.target.value)} />
@@ -282,7 +288,6 @@ export default function ProductsPage() {
         </div>
       </div>
 
-      {/* ✅ NAYA — Delete Confirm Popup (Tauri-safe, confirm() nahi) */}
       {pendingDelete && (
         <div className="fixed inset-0 bg-black/50 flex items-center justify-center z-50">
           <div className="bg-white rounded-2xl p-6 max-w-sm w-full mx-4">
@@ -297,7 +302,6 @@ export default function ProductsPage() {
         </div>
       )}
 
-      {/* ✅ NAYA — Product History Modal */}
       {historyProduct && (
         <ProductHistoryModal
           productId={historyProduct.id}

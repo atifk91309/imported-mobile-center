@@ -72,7 +72,8 @@ async function shareKhataWhatsApp(c: CustomerFull) {
   const num = waNumber(c.phone);
   if (!num) return alert("Is customer ka Phone number nahi hai");
   const items = c.sales.flatMap((s) => s.items).map((it) => `• ${it.product_name} x${it.qty} — Rs ${(it.price * it.qty).toLocaleString()}`).join("\n");
-  const msg = `Assalam-o-Alaikum ${c.name} — ${SHOP.name}\n📒 Aapka Khata:\n\n${items || "Udhar Khata"}\n\nTotal Bill: Rs ${c.totalBill.toLocaleString()}\nTotal Wusool: Rs ${c.totalPaid.toLocaleString()}\n*Baqi Udhar: Rs ${c.total_udhar.toLocaleString()}*\n\nShukriya — ${SHOP.owner} (${SHOP.phone})`;
+  const totalReturn = c.returns.reduce((a, k) => a + k.amount, 0);
+  const msg = `Assalam-o-Alaikum ${c.name} — ${SHOP.name}\n📒 Aapka Khata:\n\n${items || "Udhar Khata"}\n\nTotal Bill: Rs ${c.totalBill.toLocaleString()}\nTotal Wusool: Rs ${c.totalPaid.toLocaleString()}${totalReturn > 0 ? `\nTotal Return: Rs ${totalReturn.toLocaleString()}` : ""}\n*Baqi Udhar: Rs ${c.total_udhar.toLocaleString()}*\n\nShukriya — ${SHOP.owner} (${SHOP.phone})`;
   try { await openUrl(`https://wa.me/${num}?text=${encodeURIComponent(msg)}`); }
   catch (e) { alert("WhatsApp nahi khula: " + String(e)); }
 }
@@ -257,15 +258,17 @@ export default function CustomersPage() {
   }
   function startEdit(entry: KhataEntry) { setEditingId(entry.id); setEditAmount(String(entry.amount)); setEditNote(entry.note || ""); }
   function addPayment(id: number, amount: number, current: number) {
-    if (paying !== null) return;
-    if (!amount || amount <= 0) return alert("Wusool amount likho");
-    if (amount > current) return alert(`Payment more than Udhar! Baqi Rs ${current} hai`);
-    const reason = (payReason[id] || "").trim();
-    if (!reason) return alert("⚠️ Reason select karo — Ye paisa Phone ka hai ya Accessories ka?");
-    if (reason === "cash_udhar") return alert("💸 Cash Udhar ka Wusool Cash Udhar wale page se karo — yahan se nahi.");
-    const detail = (payDetail[id] || "").trim();
-    if (reason === "other" && !detail) return alert("Other me detail likho — e.g. Charger ka paisa");
-    setPendingPayment({ id, amount, current, reason, detail, label: wusoolReasonLabel(reason) });
+  if (paying !== null) return;
+  if (!amount || amount <= 0) return alert("Wusool amount likho");
+  const reason = (payReason[id] || "").trim();
+  if (!reason) return alert("⚠️ Reason select karo — Ye paisa Phone ka hai ya Accessories ka?");
+  if (reason === "cash_udhar") return alert("💸 Cash Udhar ka Wusool Cash Udhar wale page se karo — yahan se nahi.");
+  // ✅ FIX — Sirf Phone ke liye page wala Baqi check karo
+  // Baaki sab ke liye Qist alag hoti hai, wo db.ts khud check karega
+  if (reason === "phone" && amount > current) return alert(`Payment more than Udhar! Baqi Rs ${current} hai`);
+  const detail = (payDetail[id] || "").trim();
+  if (reason === "other" && !detail) return alert("Other me detail likho — e.g. Charger ka paisa");
+  setPendingPayment({ id, amount, current, reason, detail, label: wusoolReasonLabel(reason) });
   }
   async function doAddPayment() {
     if (!pendingPayment || paying !== null) return;
