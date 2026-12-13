@@ -30,9 +30,11 @@ export default function ProductsPage() {
   const [deleting, setDeleting] = useState(false);
   const [customCategory, setCustomCategory] = useState("");
   const [historyProduct, setHistoryProduct] = useState<{ id: number; name: string } | null>(null);
+  // ✅ NAYA — Sold map: product_id -> kitna bika
+  const [soldMap, setSoldMap] = useState<Record<number, number>>({});
+  const [totalSold, setTotalSold] = useState(0);
   const PAGE_SIZE = 50;
 
-  // ✅ CHANGE 1 — YAHAN: Dashboard se ?cat=Phones aayega to ye parhega
   useEffect(() => {
     try {
       const b = new URLSearchParams(window.location.search).get("barcode");
@@ -44,7 +46,6 @@ export default function ProductsPage() {
         window.history.replaceState({}, "", window.location.pathname);
         setTimeout(() => document.querySelector<HTMLInputElement>('input[placeholder*="Product Name"]')?.focus(), 300);
       }
-      // ✅ CHANGE 1 — Ye 4 lines nayi hain
       const cat = new URLSearchParams(window.location.search).get("cat");
       if (cat) {
         setCatFilter(cat);
@@ -73,7 +74,6 @@ export default function ProductsPage() {
       where += " AND (name LIKE $1 ESCAPE '\\' OR REPLACE(REPLACE(UPPER(TRIM(barcode)), '-', ''), ' ', '') LIKE $2 ESCAPE '\\' OR category LIKE $3 ESCAPE '\\' OR imei LIKE $4 ESCAPE '\\' OR imei2 LIKE $4 ESCAPE '\\')";
       params.push(like, barcodeLike, like, like);
     }
-    // ✅ CHANGE 2 — YAHAN: Phones ka matlab samjhaya — Accessories ke ilawa sab
     if (cat !== "All") {
       if (cat === "Phones") {
         where += ` AND LOWER(TRIM(COALESCE(category,''))) != 'accessories'`;
@@ -82,12 +82,29 @@ export default function ProductsPage() {
         params.push(cat);
       }
     }
-    setList(await db.select<Product[]>(`SELECT * FROM products ${where} ORDER BY id DESC LIMIT ${PAGE_SIZE} OFFSET ${offset}`, params));
+    // ✅ CHANGE — In-Stock pehle, Out of Stock neeche. Phir zyada stock wala pehle.
+    const rows = await db.select<Product[]>(`SELECT * FROM products ${where} ORDER BY CASE WHEN stock > 0 THEN 0 ELSE 1 END, stock DESC, id DESC LIMIT ${PAGE_SIZE} OFFSET ${offset}`, params);
+    setList(rows);
     const c = await db.select<{ c: number }[]>(`SELECT COUNT(*) as c FROM products ${where}`, params);
     setTotalCount(c[0]?.c ?? 0);
     const v = await db.select<{ v: number; s: number }[]>("SELECT COALESCE(SUM(cost*stock),0) as v, COALESCE(SUM(price*stock),0) as s FROM products");
     setStockValue(v[0]?.v ?? 0);
     setStockSellValue(v[0]?.s ?? 0);
+    // ✅ NAYA — Sold: isi page ke products ka, product_id se
+    try {
+      const ids = rows.map((r) => r.id);
+      const map: Record<number, number> = {};
+      if (ids.length > 0) {
+        const sold = await db.select<{ product_id: number; sold: number }[]>(
+          `SELECT product_id, COALESCE(SUM(qty),0) as sold FROM sale_items WHERE product_id IN (${ids.map((_, i) => `$${i + 1}`).join(",")}) GROUP BY product_id`,
+          ids
+        );
+        for (const s of sold) map[s.product_id] = s.sold;
+      }
+      setSoldMap(map);
+      const tot = await db.select<{ t: number }[]>("SELECT COALESCE(SUM(qty),0) as t FROM sale_items");
+      setTotalSold(tot[0]?.t ?? 0);
+    } catch { setSoldMap({}); }
   }
 
   // eslint-disable-next-line react-hooks/set-state-in-effect
@@ -205,12 +222,14 @@ export default function ProductsPage() {
   const input = "bg-slate-50 border px-4 py-3 rounded-xl outline-none focus:ring-2 focus:ring-blue-500 w-full text-sm";
   const totalPages = Math.max(1, Math.ceil(totalCount / PAGE_SIZE));
   const catPill = (active: boolean) => `px-4 py-1.5 rounded-full text-xs font-bold whitespace-nowrap ${active ? "bg-blue-700 text-white" : "bg-white border text-slate-600 hover:bg-slate-100"}`;
-  // ✅ CHANGE 3 — YAHAN: Phones wala button filter me add kiya
   const filterList = ["All", "Phones", ...allCategories];
+  // ✅ NAYA — Is page ka summary
+  const inStockCount = list.filter((p) => p.stock > 0).length;
+  const outStockCount = list.filter((p) => p.stock <= 0).length;
   return (
     <div className="p-7">
       <div className="flex justify-between items-end gap-4">
-        <div><h2 className="text-3xl font-black tracking-tight">Products</h2><p className="text-slate-500 mt-1">{totalCount.toLocaleString()} products • Stock Value (Buy) Rs {stockValue.toLocaleString()} • Sell Rs {stockSellValue.toLocaleString()} • Page {page + 1} / {totalPages} {catFilter !== "All" ? `• ${catFilter}` : ""}</p></div>
+        <div><h2 className="text-3xl font-black tracking-tight">Products</h2><p className="text-slate-500 mt-1">{totalCount.toLocaleString()} products • Stock Value (Buy) Rs {stockValue.toLocaleString()} • Sell Rs {stockSellValue.toLocaleString()} • Page {page + 1} / {totalPages} {catFilter !== "All" ? `• ${catFilter}` : ""}</p><p className="text-sm mt-1 font-bold"><span className="text-green-600">✅ In Stock: {inStockCount}</span><span className="text-slate-300 mx-1">•</span><span className="text-blue-600">❌ Out of Stock: {outStockCount}</span><span className="text-slate-300 mx-1">•</span><span className="text-emerald-600">🔥 Total Sold: {totalSold.toLocaleString()} pcs</span></p></div>
         <div className="relative w-80 shrink-0">
           <input
             className="bg-white border px-4 py-3 pr-10 rounded-xl w-full outline-none focus:ring-2 focus:ring-blue-500"
@@ -276,9 +295,9 @@ export default function ProductsPage() {
       </div>
 
       <div className="bg-white rounded-2xl border mt-4 overflow-hidden">
-        <table className="w-full text-sm"><thead><tr className="bg-slate-50 text-left text-slate-500"><th className="px-5 py-3 font-bold">Mobile</th><th className="px-3 py-3 font-bold">Category</th><th className="px-3 py-3 font-bold">IMEI / Barcode</th><th className="px-3 py-3 font-bold">Price</th><th className="px-3 py-3 font-bold">Cost</th><th className="px-3 py-3 font-bold">Profit</th><th className="px-3 py-3 font-bold">Stock</th><th className="px-3 py-3 font-bold">Total Buy</th><th className="px-3 py-3 font-bold text-right">Action</th></tr></thead>
+        <table className="w-full text-sm"><thead><tr className="bg-slate-50 text-left text-slate-500"><th className="px-5 py-3 font-bold">Mobile</th><th className="px-3 py-3 font-bold">Category</th><th className="px-3 py-3 font-bold">IMEI / Barcode</th><th className="px-3 py-3 font-bold">Price</th><th className="px-3 py-3 font-bold">Cost</th><th className="px-3 py-3 font-bold">Profit</th><th className="px-3 py-3 font-bold">Stock</th><th className="px-3 py-3 font-bold">Sold</th><th className="px-3 py-3 font-bold">Total Buy</th><th className="px-3 py-3 font-bold text-right">Action</th></tr></thead>
           <tbody>{list.map((p) => (
-            <tr key={p.id} className="border-t hover:bg-slate-50"><td className="px-5 py-3 font-bold">{p.name}<p className="text-xs text-slate-400 font-normal">{p.company || ""} • {p.condition || "Used"}{p.warranty_days ? ` • ${p.warranty_days} din warranty` : ""}</p></td><td className="px-3 py-3"><span className="px-2 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-600">{p.category || "iPhone"}</span></td><td className="px-3 py-3 text-slate-500 font-mono text-xs">{p.imei ? `IMEI 1: ${p.imei}` : "—"}{p.imei2 ? <><br />IMEI 2: {p.imei2}</> : null}<br /><span className="text-[10px]">{p.barcode || ""}</span></td><td className="px-3 py-3 font-bold text-blue-600">Rs {p.price}</td><td className="px-3 py-3">Rs {p.cost}</td><td className="px-3 py-3 text-blue-600 font-bold">Rs {p.price - p.cost}</td><td className="px-3 py-3"><span className={`px-2.5 py-1 rounded-full text-xs font-bold ${p.stock <= 0 ? "bg-blue-100 text-blue-700" : p.stock <= 5 ? "bg-amber-100 text-amber-700" : "bg-green-100 text-green-700"}`}>{p.stock <= 0 ? "Out of Stock" : `${p.stock} pcs in stock`}</span></td><td className="px-3 py-3 font-bold text-slate-700">Rs {(p.cost * Math.max(0, p.stock)).toLocaleString()}</td><td className="px-3 py-3 text-right whitespace-nowrap"><button onClick={() => edit(p)} className="bg-blue-50 text-blue-700 px-3 py-1.5 rounded-lg font-bold mr-2">Edit</button><button onClick={() => setHistoryProduct({ id: p.id, name: p.name })} className="bg-violet-100 text-violet-700 hover:bg-violet-200 px-3 py-1.5 rounded-lg font-bold mr-2">History</button><button onClick={() => void del(p.id, p.name)} className="bg-red-50 text-red-600 hover:bg-red-100 px-3 py-1.5 rounded-lg font-bold">Delete</button></td></tr>
+            <tr key={p.id} className="border-t hover:bg-slate-50"><td className="px-5 py-3 font-bold">{p.name}<p className="text-xs text-slate-400 font-normal">{p.company || ""} • {p.condition || "Used"}{p.warranty_days ? ` • ${p.warranty_days} din warranty` : ""}</p></td><td className="px-3 py-3"><span className="px-2 py-1 rounded-full text-xs font-bold bg-slate-100 text-slate-600">{p.category || "iPhone"}</span></td><td className="px-3 py-3 text-slate-500 font-mono text-xs">{p.imei ? `IMEI 1: ${p.imei}` : "—"}{p.imei2 ? <><br />IMEI 2: {p.imei2}</> : null}<br /><span className="text-[10px]">{p.barcode || ""}</span></td><td className="px-3 py-3 font-bold text-blue-600">Rs {p.price}</td><td className="px-3 py-3">Rs {p.cost}</td><td className="px-3 py-3 text-blue-600 font-bold">Rs {p.price - p.cost}</td><td className="px-3 py-3"><span className={`px-2.5 py-1 rounded-full text-xs font-bold ${p.stock <= 0 ? "bg-blue-100 text-blue-700" : p.stock <= 5 ? "bg-amber-100 text-amber-700" : "bg-green-100 text-green-700"}`}>{p.stock <= 0 ? "Out of Stock" : `${p.stock} pcs in stock`}</span></td><td className="px-3 py-3"><span className={`px-2.5 py-1 rounded-full text-xs font-bold ${(soldMap[p.id] ?? 0) > 0 ? "bg-emerald-100 text-emerald-700" : "bg-slate-100 text-slate-500"}`}>{soldMap[p.id] ?? 0} pcs sold</span></td><td className="px-3 py-3 font-bold text-slate-700">Rs {(p.cost * Math.max(0, p.stock)).toLocaleString()}</td><td className="px-3 py-3 text-right whitespace-nowrap"><button onClick={() => edit(p)} className="bg-blue-50 text-blue-700 px-3 py-1.5 rounded-lg font-bold mr-2">Edit</button><button onClick={() => setHistoryProduct({ id: p.id, name: p.name })} className="bg-violet-100 text-violet-700 hover:bg-violet-200 px-3 py-1.5 rounded-lg font-bold mr-2">History</button><button onClick={() => void del(p.id, p.name)} className="bg-red-50 text-red-600 hover:bg-red-100 px-3 py-1.5 rounded-lg font-bold">Delete</button></td></tr>
           ))}</tbody></table>
         {list.length === 0 && <p className="p-8 text-center text-slate-400">No products found — {catFilter !== "All" ? `Is category (${catFilter}) me koi mobile nahi` : "Add karo"}</p>}
         <div className="flex justify-between items-center p-4 border-t">

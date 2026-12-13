@@ -4,7 +4,7 @@ import { getDb, checkpointDb, restoreBackup, getBackupData, getMobileDashboard, 
 import { invoke } from "@tauri-apps/api/core";
 import Link from "next/link";
 
-type Stats = { products: number; stockValue: number; stockSellValue: number; todaySale: number; todayProfit: number; monthSale: number; monthProfit: number; yearSale: number; yearProfit: number; lowStock: number; udhar: number; cashBaqi: number; khataBaqi: number; denaHai: number; asalBachat: number; todayQistDue: number; lateQist: number; todayBills: number; monthBills: number; yearBills: number; phonesCount: number; phonesQty: number; phonesBuy: number; phonesSell: number; accCount: number; accQty: number; accBuy: number; accSell: number };
+type Stats = { products: number; stockValue: number; stockSellValue: number; todaySale: number; todayProfit: number; monthSale: number; monthProfit: number; yearSale: number; yearProfit: number; lowStock: number; udhar: number; cashBaqi: number; khataBaqi: number; denaHai: number; asalBachat: number; todayQistDue: number; lateQist: number; todayBills: number; monthBills: number; yearBills: number; phonesCount: number; phonesQty: number; phonesBuy: number; phonesSell: number; accCount: number; accQty: number; accBuy: number; accSell: number; todayCashSale: number; todayUdharSale: number; monthCashSale: number; monthUdharSale: number; yearCashSale: number; yearUdharSale: number };
 type ItemRow = { sale_id: number; product_name: string; qty: number; price: number; unit_label?: string; unit_factor?: number; imei?: string; imei2?: string };
 type RecentSale = Sale & { items: ItemRow[]; customerName: string };
 type TopItem = { name: string; qty: number; baseQty: number; total: number; base_unit: string };
@@ -21,7 +21,7 @@ function imeiLabel(imei?: string, imei2?: string): string {
 }
 
 export default function Dashboard() {
-  const [s, setS] = useState<Stats>({ products: 0, stockValue: 0, stockSellValue: 0, todaySale: 0, todayProfit: 0, monthSale: 0, monthProfit: 0, yearSale: 0, yearProfit: 0, lowStock: 0, udhar: 0, cashBaqi: 0, khataBaqi: 0, denaHai: 0, asalBachat: 0, todayQistDue: 0, lateQist: 0, todayBills: 0, monthBills: 0, yearBills: 0, phonesCount: 0, phonesQty: 0, phonesBuy: 0, phonesSell: 0, accCount: 0, accQty: 0, accBuy: 0, accSell: 0 });
+  const [s, setS] = useState<Stats>({ products: 0, stockValue: 0, stockSellValue: 0, todaySale: 0, todayProfit: 0, monthSale: 0, monthProfit: 0, yearSale: 0, yearProfit: 0, lowStock: 0, udhar: 0, cashBaqi: 0, khataBaqi: 0, denaHai: 0, asalBachat: 0, todayQistDue: 0, lateQist: 0, todayBills: 0, monthBills: 0, yearBills: 0, phonesCount: 0, phonesQty: 0, phonesBuy: 0, phonesSell: 0, accCount: 0, accQty: 0, accBuy: 0, accSell: 0, todayCashSale: 0, todayUdharSale: 0, monthCashSale: 0, monthUdharSale: 0, yearCashSale: 0, yearUdharSale: 0 });
   const [low, setLow] = useState<Product[]>([]);
   const [recent, setRecent] = useState<RecentSale[]>([]);
   const [top, setTop] = useState<TopItem[]>([]);
@@ -30,7 +30,6 @@ export default function Dashboard() {
   const [backupMsg, setBackupMsg] = useState("");
   const [lastBackup, setLastBackup] = useState("");
   const [backupBusy, setBackupBusy] = useState(false);
-  // ✅ FIX — Tauri me confirm() nahi chalta, is liye Restore ka apna popup
   const [pendingRestore, setPendingRestore] = useState<{ data: BackupData; fileName: string } | null>(null);
   const [restoring, setRestoring] = useState(false);
   const [salePeriod, setSalePeriod] = useState<SalePeriod>("today");
@@ -52,6 +51,9 @@ export default function Dashboard() {
       lowStock: number; udhar: number;
       phonesCount: number; phonesQty: number; phonesBuy: number; phonesSell: number;
       accCount: number; accQty: number; accBuy: number; accSell: number;
+      todayCashSale: number; todayUdharSale: number;
+      monthCashSale: number; monthUdharSale: number;
+      yearCashSale: number; yearUdharSale: number;
     }[]>(`
       SELECT
         (SELECT COUNT(*) FROM products) as products,
@@ -75,7 +77,13 @@ export default function Dashboard() {
         (SELECT COUNT(*) FROM products WHERE LOWER(TRIM(COALESCE(category,''))) = 'accessories') as accCount,
         (SELECT COALESCE(SUM(MAX(stock, 0)), 0) FROM products WHERE LOWER(TRIM(COALESCE(category,''))) = 'accessories') as accQty,
         (SELECT COALESCE(SUM(cost * MAX(stock, 0)), 0) FROM products WHERE LOWER(TRIM(COALESCE(category,''))) = 'accessories') as accBuy,
-        (SELECT COALESCE(SUM(price * MAX(stock, 0)), 0) FROM products WHERE LOWER(TRIM(COALESCE(category,''))) = 'accessories') as accSell
+        (SELECT COALESCE(SUM(price * MAX(stock, 0)), 0) FROM products WHERE LOWER(TRIM(COALESCE(category,''))) = 'accessories') as accSell,
+        (SELECT COALESCE(SUM(CASE WHEN type = 'cash' THEN total ELSE COALESCE(cash,0) END), 0) FROM sales WHERE date(created_at) = date('now','localtime')) as todayCashSale,
+        (SELECT COALESCE(SUM(CASE WHEN type IN ('udhar','qist') THEN total - COALESCE(cash,0) ELSE 0 END), 0) FROM sales WHERE date(created_at) = date('now','localtime')) as todayUdharSale,
+        (SELECT COALESCE(SUM(CASE WHEN type = 'cash' THEN total ELSE COALESCE(cash,0) END), 0) FROM sales WHERE strftime('%Y-%m', created_at) = strftime('%Y-%m','now','localtime')) as monthCashSale,
+        (SELECT COALESCE(SUM(CASE WHEN type IN ('udhar','qist') THEN total - COALESCE(cash,0) ELSE 0 END), 0) FROM sales WHERE strftime('%Y-%m', created_at) = strftime('%Y-%m','now','localtime')) as monthUdharSale,
+        (SELECT COALESCE(SUM(CASE WHEN type = 'cash' THEN total ELSE COALESCE(cash,0) END), 0) FROM sales WHERE strftime('%Y', created_at) = strftime('%Y','now','localtime')) as yearCashSale,
+        (SELECT COALESCE(SUM(CASE WHEN type IN ('udhar','qist') THEN total - COALESCE(cash,0) ELSE 0 END), 0) FROM sales WHERE strftime('%Y', created_at) = strftime('%Y','now','localtime')) as yearUdharSale
     `);
     const row = stats[0];
     const cashRow = await db.select<{ cashBaqi: number }[]>(`
@@ -115,6 +123,12 @@ export default function Dashboard() {
       accQty: row.accQty,
       accBuy: row.accBuy,
       accSell: row.accSell,
+      todayCashSale: row.todayCashSale,
+      todayUdharSale: row.todayUdharSale,
+      monthCashSale: row.monthCashSale,
+      monthUdharSale: row.monthUdharSale,
+      yearCashSale: row.yearCashSale,
+      yearUdharSale: row.yearUdharSale,
     });
     setLow(await db.select<Product[]>(
       "SELECT * FROM products WHERE stock <= 5 ORDER BY stock ASC LIMIT 5"
@@ -199,7 +213,6 @@ export default function Dashboard() {
     } catch (err) { alert("Backup failed: " + String(err)); }
   }
 
-  // ✅ FIX — confirm() hata diya, pehle file parse karo, phir popup kholo
   async function handleBackupRestore(e: React.ChangeEvent<HTMLInputElement>) {
     const file = e.target.files?.[0];
     e.target.value = "";
@@ -210,7 +223,6 @@ export default function Dashboard() {
     } catch (err) { alert("Restore failed: File sahi JSON nahi hai — " + String(err)); }
   }
 
-  // ✅ FIX — Asli Restore, popup ke YES se chalega
   async function doConfirmRestore() {
     if (!pendingRestore || restoring) return;
     setRestoring(true);
@@ -256,6 +268,15 @@ export default function Dashboard() {
     { label: "Stock Value (Buy)", value: `Rs ${s.stockValue.toLocaleString()}`, sub: `Sell Rs ${s.stockSellValue.toLocaleString()} • Profit Rs ${(s.stockSellValue - s.stockValue).toLocaleString()}`, icon: "🏪", color: "text-purple-600 bg-purple-50" },
     { label: "Low Stock Alert", value: `${s.lowStock} items`, sub: "Stock 5 or less", icon: "⚠️", color: "text-amber-600 bg-amber-50" },
   ];
+  // ✅ NAYE 6 CARDS — Cash vs Udhar, purane cards ke neeche alag section me
+  const splitCards = [
+    { label: "Today Cash Sale", value: `Rs ${s.todayCashSale.toLocaleString()}`, sub: "Cash + Advance — aaj ka cash", icon: "💵", color: "text-emerald-600 bg-emerald-50" },
+    { label: "Today Udhar Sale", value: `Rs ${s.todayUdharSale.toLocaleString()}`, sub: "Sirf Baqi Udhar — aaj ka udhar", icon: "📒", color: "text-blue-600 bg-blue-50" },
+    { label: "Month Cash Sale", value: `Rs ${s.monthCashSale.toLocaleString()}`, sub: "Cash + Advance — is mahinay ka cash", icon: "💵", color: "text-emerald-600 bg-emerald-50" },
+    { label: "Month Udhar Sale", value: `Rs ${s.monthUdharSale.toLocaleString()}`, sub: "Sirf Baqi Udhar — is mahinay ka udhar", icon: "📒", color: "text-blue-600 bg-blue-50" },
+    { label: "Year Cash Sale", value: `Rs ${s.yearCashSale.toLocaleString()}`, sub: "Cash + Advance — is saal ka cash", icon: "💵", color: "text-emerald-600 bg-emerald-50" },
+    { label: "Year Udhar Sale", value: `Rs ${s.yearUdharSale.toLocaleString()}`, sub: "Sirf Baqi Udhar — is saal ka udhar", icon: "📒", color: "text-blue-600 bg-blue-50" },
+  ];
   const pill = (active: boolean) => `px-3 py-1 rounded-full text-xs font-bold ${active ? "bg-slate-900 text-white" : "bg-slate-100 text-slate-600"}`;
   const salePill = (active: boolean) => `px-3 py-1 rounded-full text-xs font-bold ${active ? "bg-slate-900 text-white" : "bg-white text-slate-600"}`;
   const salePeriodLabel = salePeriod === "today" ? "Aaj" : salePeriod === "week" ? "Is Haftay" : salePeriod === "month" ? "Is Mahinay" : "Is Saal";
@@ -281,6 +302,21 @@ export default function Dashboard() {
             <p className="text-slate-400 text-xs mt-1">{c.sub}</p>
           </div>
         ))}
+      </div>
+
+      {/* ✅ NAYA — Cash vs Udhar Breakdown — 6 naye cards */}
+      <div className="mt-6">
+        <h3 className="font-black text-lg">💵📒 Cash vs Udhar — Breakdown</h3>
+        <p className="text-slate-500 text-xs mt-0.5">Cash = Cash sale + Advance • Udhar = Sirf Baqi • Cash + Udhar = Total Sale</p>
+        <div className="grid grid-cols-3 gap-4 mt-3">
+          {splitCards.map((c) => (
+            <div key={c.label} className={card}>
+              <div className="flex justify-between"><p className="text-slate-500 text-sm font-medium">{c.label}</p><span className={`w-9 h-9 rounded-xl flex items-center justify-center ${c.color}`}>{c.icon}</span></div>
+              <p className="text-3xl font-black mt-2 tracking-tight">{c.value}</p>
+              <p className="text-slate-400 text-xs mt-1">{c.sub}</p>
+            </div>
+          ))}
+        </div>
       </div>
 
       <div className="grid grid-cols-2 gap-4 mt-4">
